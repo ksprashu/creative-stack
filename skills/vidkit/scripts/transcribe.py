@@ -160,7 +160,7 @@ def main():
         print(f"📝 transcribing with {args.model} …")
         run(cmd, capture=True)
 
-    srt = out_prefix.with_suffix(".srt")
+    srt = Path(f"{out_prefix}.srt")
     if not srt.exists():
         die("whisper produced no .srt — check the audio track.")
 
@@ -168,15 +168,15 @@ def main():
     if not cues:
         die("every cue was empty or out of range — try a larger --model.")
     write_srt(srt, cues)
-    write_vtt(out_prefix.with_suffix(".vtt"), cues)
+    write_vtt(Path(f"{out_prefix}.vtt"), cues)
 
-    words = len(out_prefix.with_suffix(".txt").read_text().split()) \
-        if out_prefix.with_suffix(".txt").exists() else 0
+    words = len(Path(f"{out_prefix}.txt").read_text().split()) \
+        if Path(f"{out_prefix}.txt").exists() else 0
 
     print(f"✓ {srt}  ({len(cues)} cues, {words} words)")
     for suffix in (".vtt", ".txt", ".json"):
-        if out_prefix.with_suffix(suffix).exists():
-            print(f"  {out_prefix.with_suffix(suffix)}")
+        if Path(f"{out_prefix}{suffix}").exists():
+            print(f"  {Path(f"{out_prefix}{suffix}")}")
     fillers = f" --fillers {out_prefix}.json" if args.fillers else ""
     print(f"  Next: cut the dead air →  python3 autocut.py -i {source} "
           f"-o {out_prefix.parent}/cut.json{fillers}")
