@@ -33,8 +33,10 @@ import os
 import platform as _platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 
@@ -779,6 +781,73 @@ def reaper_resource_dir():
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "REAPER"
 
 
+def reaper_vst_ini_names():
+    """Candidate VST plugin cache INI filenames REAPER writes on this host."""
+    arch = (_platform.machine() or "").lower()
+    if IS_MAC:
+        if arch in ("arm64", "aarch64"):
+            return ["reaper-vstplugins_arm64.ini", "reaper-vstplugins64.ini"]
+        return ["reaper-vstplugins64.ini", "reaper-vstplugins_arm64.ini"]
+    if arch in ("aarch64", "arm64"):
+        return ["reaper-vstplugins_aarch64.ini", "reaper-vstplugins64.ini", "reaper-vstplugins_arm64.ini"]
+    return ["reaper-vstplugins64.ini", "reaper-vstplugins_aarch64.ini"]
+
+
+def reaper_au_ini_names():
+    """AudioUnit cache INI filenames REAPER scans on macOS (empty on Linux)."""
+    if not IS_MAC:
+        return []
+    arch = (_platform.machine() or "").lower()
+    if arch in ("arm64", "aarch64"):
+        return ["reaper-auplugins_arm64.ini", "reaper-auplugins64.ini"]
+    return ["reaper-auplugins64.ini", "reaper-auplugins_arm64.ini"]
+
+
+def reaper_headless_ini_lines():
+    """Minimal `reaper.ini` lines so headless REAPER skips the audio-driver modal."""
+    if IS_MAC:
+        return [
+            "[reaper]",
+            "coreaudiooutdevnew=<default system output>",
+            "coreaudioindevnew=<default system input>",
+            "renderclosewhendone=4",
+        ]
+    return [
+        "[reaper]",
+        "linux_audio_mode=3",
+        "renderclosewhendone=4",
+    ]
+
+
+def reaper_headless_cfg_dir(base_dir=None):
+    """Return a user-private (`0700`) temp directory for headless REAPER configs.
+
+    Refuses symlinks or directories owned by another UID so another local user
+    cannot pre-create a predictable `/tmp` path containing untrusted INI or `Scripts/`.
+    """
+    root = Path(base_dir) if base_dir is not None else Path(tempfile.gettempdir())
+    uid = os.getuid()
+    cfg_dir = root / f"cs-reaper-cfg-{uid}"
+    if cfg_dir.is_symlink():
+        raise PermissionError(f"refusing symlinked REAPER config dir: {cfg_dir}")
+    if not cfg_dir.exists():
+        cfg_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    st = cfg_dir.lstat()
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f"invalid REAPER config dir: {cfg_dir}")
+    if st.st_uid != uid:
+        raise PermissionError(
+            f"refusing REAPER config dir owned by uid {st.st_uid} (expected {uid}): {cfg_dir}"
+        )
+    os.chmod(cfg_dir, 0o700)
+    return cfg_dir
+
+
+def open_path_cmd(path):
+    """OS command list to open a project/document in its default desktop app."""
+    return ["open" if IS_MAC else "xdg-open", str(path)]
+
+
 def parse_reaper_ini_audio(text):
     """Extract audio device, sample rate, and buffer latency from `reaper.ini` text."""
     kv = {}
@@ -1078,6 +1147,9 @@ _PATH_ADDED = augment_path()
 
 
 def main():
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print((__doc__ or "").strip())
+        return 0
     if "--json" in sys.argv:
         print(json.dumps(describe(), indent=2))
         return 0
