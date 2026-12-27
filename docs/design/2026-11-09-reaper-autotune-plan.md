@@ -12,20 +12,20 @@
 | T2_INSTALLERS | Graillon 3 VST3, Demucs & Seed-VC Installers + Provisioning | series | T1_CHOKEPOINTS | scripts/hostenv.py, packages/manifest.json | scripts/install/graillon.sh, scripts/install/seed-vc.sh, packages/manifest.json | bash scripts/install/graillon.sh && bash scripts/install/seed-vc.sh && .venv/bin/python -c "import demucs, torchaudio" | PASSED |
 | T3_PITCH_MIDI | Key/Scale Detection, Melody MIDI Extraction & Cent-Error Engine | series | T2_INSTALLERS | scripts/hostenv.py, skills/sound/scripts/soundlib.py | skills/sound/scripts/autotune.py, tests/test_pure.py | python3 skills/sound/scripts/autotune.py --help && python3 -m unittest discover -s tests | PASSED |
 | T4_REAPER_RIGS | 10-Track Multi-Rig RPP, Live ReaScript, Karaoke Hook & Seed-VC CLI | series | T3_PITCH_MIDI | skills/sound/scripts/autotune.py, skills/sound/scripts/session.py, skills/sound/scripts/karaoke.py | skills/sound/scripts/autotune.py, skills/sound/scripts/session.py, skills/sound/scripts/karaoke.py, skills/sound/SKILL.md | python3 scripts/validate_skills.py && python3 -m unittest discover -s tests | PASSED |
-| T5_E2E_PROTOTYPE | Ready-to-Sing REAPER Project, Synthetic Detuned Vocal Benchmark & Atelier Report | series | T4_REAPER_RIGS | skills/sound/scripts/autotune.py, scripts/install/graillon.sh, scripts/install/seed-vc.sh | out/autotune-studio/autotune-studio.rpp, out/autotune-studio/autotune-studio.fx-report.txt, out/autotune-studio/autotune-studio.benchmark.json, docs/report/2026-11-09-reaper-autotune-studio.html | python3 skills/sound/scripts/autotune.py --check-setup && test -s out/autotune-studio/autotune-studio.fx-report.txt && test -s out/autotune-studio/autotune-studio.benchmark.json | RUNNING |
-| T6_VERIFY | Full Repo Regression & Quality Gate Certification | series | T5_E2E_PROTOTYPE | out/autotune-studio/autotune-studio.benchmark.json, docs/report/2026-11-09-reaper-autotune-studio.html | docs/design/2026-11-09-reaper-autotune-plan.md | python3 scripts/validate_skills.py && python3 -m unittest discover -s tests && python3 scripts/doctor.py --quick | PENDING |
+| T5_E2E_PROTOTYPE | Ready-to-Sing REAPER Project, Synthetic Detuned Vocal Benchmark & Atelier Report | series | T4_REAPER_RIGS | skills/sound/scripts/autotune.py, scripts/install/graillon.sh, scripts/install/seed-vc.sh | out/autotune-studio/autotune-studio.rpp, out/autotune-studio/autotune-studio.fx-report.txt, out/autotune-studio/autotune-studio.benchmark.json, docs/report/2026-11-09-reaper-autotune-studio.html | python3 skills/sound/scripts/autotune.py --check-setup && test -s out/autotune-studio/autotune-studio.fx-report.txt && test -s out/autotune-studio/autotune-studio.benchmark.json | PASSED |
+| T6_VERIFY | Full Repo Regression & Quality Gate Certification | series | T5_E2E_PROTOTYPE | out/autotune-studio/autotune-studio.benchmark.json, docs/report/2026-11-09-reaper-autotune-studio.html | docs/design/2026-11-09-reaper-autotune-plan.md | python3 scripts/validate_skills.py && python3 -m unittest discover -s tests && python3 scripts/doctor.py --quick | PASSED |
 
 ## Live Mermaid Diagram
 
 ```mermaid
 graph TD
     %% Task Nodes
-    T1_CHOKEPOINTS["T1_CHOKEPOINTS<br/>[series] <b>PENDING</b>"]:::status-pending
-    T2_INSTALLERS["T2_INSTALLERS<br/>[series] <b>PENDING</b>"]:::status-pending
-    T3_PITCH_MIDI["T3_PITCH_MIDI<br/>[series] <b>PENDING</b>"]:::status-pending
-    T4_REAPER_RIGS["T4_REAPER_RIGS<br/>[series] <b>PENDING</b>"]:::status-pending
-    T5_E2E_PROTOTYPE["T5_E2E_PROTOTYPE<br/>[series] <b>PENDING</b>"]:::status-pending
-    T6_VERIFY["T6_VERIFY<br/>[series] <b>PENDING</b>"]:::status-pending
+    T1_CHOKEPOINTS["T1_CHOKEPOINTS<br/>[series] <b>PASSED</b>"]:::status-passed
+    T2_INSTALLERS["T2_INSTALLERS<br/>[series] <b>PASSED</b>"]:::status-passed
+    T3_PITCH_MIDI["T3_PITCH_MIDI<br/>[series] <b>PASSED</b>"]:::status-passed
+    T4_REAPER_RIGS["T4_REAPER_RIGS<br/>[series] <b>PASSED</b>"]:::status-passed
+    T5_E2E_PROTOTYPE["T5_E2E_PROTOTYPE<br/>[series] <b>PASSED</b>"]:::status-passed
+    T6_VERIFY["T6_VERIFY<br/>[series] <b>PASSED</b>"]:::status-passed
 
     %% Dependency Edges
     T1_CHOKEPOINTS --> T2_INSTALLERS
