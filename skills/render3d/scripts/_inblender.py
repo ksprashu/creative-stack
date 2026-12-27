@@ -464,13 +464,18 @@ def action_render(job):
 
     frames = job.get("frames", 0)
     if frames:
-        # Spin the pivot, not the camera: rotating the camera drags the
-        # lighting relative to the subject and the turntable strobes.
-        pivot.rotation_euler = (0, 0, 0)
-        pivot.keyframe_insert("rotation_euler", frame=1)
-        pivot.rotation_euler = (0, 0, math.radians(360))
-        pivot.keyframe_insert("rotation_euler", frame=frames + 1)
-        for curve in action_fcurves(pivot):
+        # The normalization pivot carries the centering translation, so
+        # rotating it would orbit an off-origin model. Spin an identity
+        # parent around the normalized world origin, keeping the camera
+        # and lighting fixed (as in action_logo).
+        spin = bpy.data.objects.new("Spin", None)
+        scene.collection.objects.link(spin)
+        pivot.parent = spin
+        spin.rotation_euler = (0, 0, 0)
+        spin.keyframe_insert("rotation_euler", frame=1)
+        spin.rotation_euler = (0, 0, math.radians(360))
+        spin.keyframe_insert("rotation_euler", frame=frames + 1)
+        for curve in action_fcurves(spin):
             for point in curve.keyframe_points:
                 point.interpolation = "LINEAR"
         # Frame `frames + 1` is the same pose as frame 1, so stopping one short
