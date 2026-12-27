@@ -414,6 +414,11 @@ APP_BRIDGES = {
         "linux": ["/usr/bin/reaper", "/usr/local/bin/reaper",
                   "/opt/REAPER/reaper"],
     },
+    "obs": {
+        "macos": ["/Applications/OBS.app/Contents/MacOS/OBS"],
+        "linux": ["/usr/bin/obs", "/usr/local/bin/obs",
+                  "/var/lib/flatpak/exports/bin/com.obsproject.Studio"],
+    },
     "audacity": {
         "macos": ["/Applications/Audacity 4.app/Contents/MacOS/Audacity",
                   "/Applications/Audacity.app/Contents/MacOS/Audacity"],
@@ -461,6 +466,51 @@ def obs_config_dir():
     if IS_MAC:
         return Path.home() / "Library/Application Support/obs-studio"
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "obs-studio"
+
+
+def obs_camera_source_id():
+    return "macos-avcapture" if IS_MAC else "v4l2_input"
+
+
+def obs_audio_source_id():
+    return "coreaudio_input_capture" if IS_MAC else "pulse_input_capture"
+
+
+def obs_hw_video_encoder():
+    return "apple_h264" if IS_MAC else "x264"
+
+
+def parse_system_profiler_cameras(output):
+    """Extract [{name, uid, model}] from `system_profiler SPCameraDataType -json`."""
+    try:
+        doc = json.loads(output or "{}")
+    except json.JSONDecodeError:
+        return []
+    cameras = []
+    for item in doc.get("SPCameraDataType", []):
+        name = (item.get("_name") or "").strip()
+        uid = (item.get("spcamera_unique-id") or "").strip()
+        model = (item.get("spcamera_model-id") or "").strip()
+        if name or uid:
+            cameras.append({"name": name or uid, "uid": uid, "model": model})
+    return cameras
+
+
+def camera_devices():
+    """List video capture devices on this host (`[{name, uid, model}]`)."""
+    if IS_MAC:
+        try:
+            proc = subprocess.run(
+                ["system_profiler", "SPCameraDataType", "-json"],
+                capture_output=True, text=True, timeout=15,
+            )
+            return parse_system_profiler_cameras(proc.stdout)
+        except (OSError, subprocess.SubprocessError):
+            return []
+    devs = []
+    for path in sorted(Path("/dev").glob("video*")):
+        devs.append({"name": path.name, "uid": str(path), "model": "v4l2"})
+    return devs
 
 
 # ------------------------------------------------------------ audio routing ---
