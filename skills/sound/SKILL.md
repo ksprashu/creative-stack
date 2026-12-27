@@ -156,7 +156,7 @@ you whether it hit the target.
      both the scale mask (`params 24..35`) and live monophonic MIDI guide notes from Track 6
      (`param 56 MIDI In Enabled = 1.0`, `param 63 PTM Enabled = 0.0`).
    * **Rig 4 (`--ai-voice`)** — Zero-shot singing voice conversion via `Plachtaa/seed-vc` on Apple
-     Silicon `MPS` (`f0_condition=True, auto_f0_adjust=True`).
+     Silicon `MPS` (`f0_condition=True, auto_f0_adjust=False`).
 
 9. **Spin up reusable REAPER + OBS Studio recording & YouTube karaoke presets (`studio.py`):**
 

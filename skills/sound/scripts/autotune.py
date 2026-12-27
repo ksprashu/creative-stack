@@ -60,6 +60,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 from pathlib import Path
 
@@ -272,47 +273,55 @@ def build_reasynth_state_b64(attack=0.004, release=0.010, square_mix=0.35,
     return [header_b64, base64.b64encode(payload).decode("ascii"), "AAAQAAAA"]
 
 
+REAGATE_STATE_B64 = sess.REAGATE_STATE_B64
+REAEQ_STATE_B64 = sess.REAEQ_STATE_B64
+REACOMP_STATE_B64 = sess.REACOMP_STATE_B64
+READELAY_STATE_B64 = sess.READELAY_STATE_B64
+REAVERBATE_STATE_B64 = sess.REAVERBATE_STATE_B64
+
+
 def build_graillon3_state_b64(scale_mask_c_to_b, midi_enable=True,
-                              smooth_norm=0.15, inertia_norm=0.05):
+                              smooth_norm=0.12, inertia_norm=0.05):
     """Build the base64 chunk lines for `<VST "VST3: Graillon 3 (Auburn Sounds)" ...>`.
 
     Empirically verified against Graillon 3 v3.2.0's 312-byte VST3 state chunk:
-    30-byte VST3 header + 66 little-endian `float32` parameters (`params[1..66]`)
+    30-byte VST3 header + `uint32(65)` parameter count + 65 little-endian `float32`
+    parameters (`params[2..66]` corresponding to ReaScript indices `2..66`)
     + 18-byte zero trailer.
     """
     if len(scale_mask_c_to_b) != 12:
         raise ValueError("scale_mask_c_to_b must have 12 elements (C..B)")
     header_b64 = "V6r6P+5e7f4CAAAAAQAAAAAAAAACAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAAMgEAAAEAAAAAAAAA"
     prefix = bytes.fromhex("220100000100000000000b20ba9201000000000000000002030000000000")
-    params = [0.0] * 66
-    params[2 - 1] = 0.707946       # Wet Mix: 0.0 dB
-    params[7 - 1] = 1.0            # Global Amount: 100%
-    params[8 - 1] = 0.0            # Dry Mix: -inf dB
-    params[9 - 1] = 0.35           # Low Cut: ~80 Hz
-    params[10 - 1] = 0.707946      # Output Gain: 0.0 dB
-    params[14 - 1] = 1.0           # PTM mode
-    params[15 - 1] = 0.5           # Mod Octave: 0
-    params[17 - 1] = 0.5           # Pitch Shift: 0.00 st
-    params[18 - 1] = 1.0           # Formant Amount: 100%
-    params[19 - 1] = 1.0           # Corr. Amount: 100%
-    params[20 - 1] = float(smooth_norm)   # Smooth (fast snap)
-    params[21 - 1] = 1.0           # Snap Max: 8.00 semitones
-    params[22 - 1] = 0.504682      # Reference: 440 Hz
-    params[23 - 1] = float(inertia_norm)  # Inertia
+    params = [0.0] * 65
+    params[2 - 2] = 0.707946       # Wet Mix: 0.0 dB
+    params[7 - 2] = 1.0            # Global Amount: 100%
+    params[8 - 2] = 0.0            # Dry Mix: -inf dB
+    params[9 - 2] = 0.35           # Low Cut: ~80 Hz
+    params[10 - 2] = 0.707946      # Output Gain: 0.0 dB
+    params[14 - 2] = 1.0           # PTM mode
+    params[15 - 2] = 0.5           # Mod Octave: 0
+    params[17 - 2] = 0.5           # Pitch Shift: 0.00 st
+    params[18 - 2] = 1.0           # Formant Amount: 100%
+    params[19 - 2] = 1.0           # Corr. Amount: 100%
+    params[20 - 2] = float(smooth_norm)   # Smooth (fast snap)
+    params[21 - 2] = 1.0           # Snap Max: 8.00 semitones
+    params[22 - 2] = 0.504682      # Reference: 440 Hz
+    params[23 - 2] = float(inertia_norm)  # Inertia
     for idx, flag in enumerate(scale_mask_c_to_b):
-        params[24 - 1 + idx] = 1.0 if flag else 0.0  # Allow C .. Allow B
-        params[36 - 1 + idx] = 0.5                   # Bend C .. Bend B
-    params[52 - 1] = 1.0           # Pitch LR Link: yes
-    params[53 - 1] = 0.5           # Formant Shift: 0.00
-    params[54 - 1] = 0.5           # Pitch Engine: Graillon3
-    params[56 - 1] = 1.0 if midi_enable else 0.0  # MIDI In Enabled
-    params[60 - 1] = 0.5           # Doubler: 0.00
-    params[62 - 1] = 1.0           # FX Enabled: yes
-    params[63 - 1] = 0.0           # PTM Enabled: no (disable ring-mod)
-    params[64 - 1] = 1.0           # Correction: yes
-    params[65 - 1] = 1.0           # Formant: yes
+        params[24 - 2 + idx] = 1.0 if flag else 0.0  # Allow C .. Allow B
+        params[36 - 2 + idx] = 0.5                   # Bend C .. Bend B
+    params[52 - 2] = 1.0           # Pitch LR Link: yes
+    params[53 - 2] = 0.5           # Formant Shift: 0.00
+    params[54 - 2] = 0.5           # Pitch Engine: Graillon3
+    params[56 - 2] = 1.0 if midi_enable else 0.0  # MIDI In Enabled
+    params[60 - 2] = 0.5           # Doubler: 0.00
+    params[62 - 2] = 1.0           # FX Enabled: yes
+    params[63 - 2] = 0.0           # PTM Enabled: no (disable ring-mod)
+    params[64 - 2] = 1.0           # Correction: yes
+    params[65 - 2] = 1.0           # Formant: yes
 
-    payload = prefix + struct.pack("<66f", *params) + (b"\x00" * 18)
+    payload = prefix + struct.pack("<I65f", 65, *params) + (b"\x00" * 18)
     b64 = base64.b64encode(payload).decode("ascii")
     return [header_b64, b64[:256], b64[256:408], b64[408:]]
 
@@ -807,6 +816,7 @@ def _vocal_cleanup_fx_lines(indent=6, reatune_lines=None, reavocode_lines=None, 
         f"{pad}  DOCKED 0",
         f"{pad}  BYPASS 0 0 0",
         f'{pad}  <VST "VST: ReaGate (Cockos) - Vocal Silence Gate" {gate_lib} 0 "" 1919248244<56535472656774726561676174650000> ""',
+        *[f"{pad}    {ln}" for ln in REAGATE_STATE_B64],
         f"{pad}  >",
     ]
     if reatune_lines:
@@ -833,12 +843,15 @@ def _vocal_cleanup_fx_lines(indent=6, reatune_lines=None, reavocode_lines=None, 
     lines += [
         f"{pad}  BYPASS 0 0 0",
         f'{pad}  <VST "VST: ReaEQ (Cockos) - Vocal Presence & Air" {eq_lib} 0 "" 1919247729<56535472656571726561657100000000> ""',
+        *[f"{pad}    {ln}" for ln in REAEQ_STATE_B64],
         f"{pad}  >",
         f"{pad}  BYPASS 0 0 0",
         f'{pad}  <VST "VST: ReaComp (Cockos) - Peak Catcher (4:1)" {comp_lib} 0 "" 1919247213<5653547265636D726561636F6D700000> ""',
+        *[f"{pad}    {ln}" for ln in REACOMP_STATE_B64],
         f"{pad}  >",
         f"{pad}  BYPASS 0 0 0",
         f'{pad}  <VST "VST: ReaComp (Cockos) - Smooth Leveler (2.5:1)" {comp_lib} 0 "" 1919247213<5653547265636D726561636F6D700000> ""',
+        *[f"{pad}    {ln}" for ln in REACOMP_STATE_B64],
         f"{pad}  >",
         f"{pad}  BYPASS 0 0 0",
         f'{pad}  <JS Liteon/deesser ""',
@@ -914,9 +927,11 @@ def build_autotune_rpp(dst, plan, sample_rate=S.RATE):
         "    DOCKED 0",
         "    BYPASS 0 0 0",
         f'    <VST "VST: ReaEQ (Cockos) - Mastering Tone" {eq_lib} 0 "" 1919247729<56535472656571726561657100000000> ""',
+        *[f"      {ln}" for ln in REAEQ_STATE_B64],
         "    >",
         "    BYPASS 0 0 0",
         f'    <VST "VST: ReaComp (Cockos) - Master Bus Glue" {comp_lib} 0 "" 1919247213<5653547265636D726561636F6D700000> ""',
+        *[f"      {ln}" for ln in REACOMP_STATE_B64],
         "    >",
         "    BYPASS 0 0 0",
         '    <JS loser/masterLimiter ""',
@@ -1086,9 +1101,11 @@ def build_autotune_rpp(dst, plan, sample_rate=S.RATE):
         "      DOCKED 0",
         "      BYPASS 0 0 0",
         f'      <VST "VST: ReaDelay (Cockos) - Slap & Stereo Echo" {delay_lib} 0 "" 1919247468<5653547265646C72656164656C617900> ""',
+        *[f"        {ln}" for ln in READELAY_STATE_B64],
         "      >",
         "      BYPASS 0 0 0",
         f'      <VST "VST: ReaEQ (Cockos) - Warm Echo Filter" {eq_lib} 0 "" 1919247729<56535472656571726561657100000000> ""',
+        *[f"        {ln}" for ln in REAEQ_STATE_B64],
         "      >",
         "    >",
         "  >",
@@ -1111,10 +1128,12 @@ def build_autotune_rpp(dst, plan, sample_rate=S.RATE):
         "      LASTSEL 0",
         "      DOCKED 0",
         "      BYPASS 0 0 0",
-        f'      <VST "VST: ReaVerbate (Cockos) - Lush Vocal Plate" {verb_lib} 0 "" 1919252066<56535472657662726561766572626174> ""',
+        f'      <VST "VST: ReaVerbate (Cockos) - Lush Vocal Plate" {verb_lib} 0 "" {sess.REAVERBATE_VST_ID} ""',
+        *[f"        {ln}" for ln in REAVERBATE_STATE_B64],
         "      >",
         "      BYPASS 0 0 0",
         f'      <VST "VST: ReaEQ (Cockos) - Abbey Road Reverb Curve" {eq_lib} 0 "" 1919247729<56535472656571726561657100000000> ""',
+        *[f"        {ln}" for ln in REAEQ_STATE_B64],
         "      >",
         "    >",
         "  >",
@@ -1135,6 +1154,7 @@ def build_autotune_rpp(dst, plan, sample_rate=S.RATE):
             "      DOCKED 0",
             "      BYPASS 0 0 0",
             f'      <VST "VST: ReaEQ (Cockos) - Vocal Pocket Carve" {eq_lib} 0 "" 1919247729<56535472656571726561657100000000> ""',
+            *[f"        {ln}" for ln in REAEQ_STATE_B64],
             "      >",
             "    >",
             "    <ITEM",
@@ -1253,16 +1273,24 @@ set_eq(master_tr, 0, 30.0, 80.0, 0.8, 300.0, -0.8, 1.0, 3500.0, 0.5, 1.2, 12000.
 local gr_tr = reaper.GetTrack(0, 4)
 if gr_tr then
   local gr_fx = find_fx_by_subname(gr_tr, "graillon")
-  if gr_fx >= 0 and reaper.TrackFX_GetNumParams(gr_tr, gr_fx) <= 10 then
-    reaper.TrackFX_Delete(gr_tr, gr_fx)
-    gr_fx = -1
-  end
-  if gr_fx < 0 then
-    local added = reaper.TrackFX_AddByName(gr_tr, "Graillon 3", false, -1)
-    if added >= 0 then
+  if gr_fx < 0 or reaper.TrackFX_GetNumParams(gr_tr, gr_fx) <= 10 then
+    local added = reaper.TrackFX_AddByName(gr_tr, "VST3: Graillon 3 (Auburn Sounds)", false, -1)
+    if added < 0 then
+      added = reaper.TrackFX_AddByName(gr_tr, "Graillon 3", false, -1)
+    end
+    if added >= 0 and reaper.TrackFX_GetNumParams(gr_tr, added) > 10 then
+      if gr_fx >= 0 and gr_fx ~= added then
+        reaper.TrackFX_Delete(gr_tr, gr_fx)
+        if added > gr_fx then added = added - 1 end
+      end
       -- Move Graillon 3 to slot 1 (immediately after ReaGate, before ReaEQ)
       reaper.TrackFX_CopyToTrack(gr_tr, added, gr_tr, 1, true)
       gr_fx = 1
+    else
+      if added >= 0 then
+        reaper.TrackFX_Delete(gr_tr, added)
+      end
+      gr_fx = -1
     end
   end
   if gr_fx >= 0 then
@@ -1270,6 +1298,7 @@ if gr_tr then
     reaper.TrackFX_SetParam(gr_tr, gr_fx, 7, 1.0)       -- Global Amount: 100%
     reaper.TrackFX_SetParam(gr_tr, gr_fx, 8, 0.0)       -- Dry Mix: -inf dB
     reaper.TrackFX_SetParam(gr_tr, gr_fx, 9, 0.35)      -- Low Cut: ~80 Hz
+    reaper.TrackFX_SetParam(gr_tr, gr_fx, 10, 0.707946) -- Output Gain: 0.0 dB
     reaper.TrackFX_SetParam(gr_tr, gr_fx, 18, 1.0)      -- Formant Amount: 100%
     reaper.TrackFX_SetParam(gr_tr, gr_fx, 19, 1.0)      -- Corr. Amount: 100%
     reaper.TrackFX_SetParam(gr_tr, gr_fx, 20, 0.12)     -- Smooth: fast pop lock
@@ -1285,13 +1314,31 @@ if gr_tr then
   end
 end
 
--- 3. Configure identical Vocal ReaEQ curve on all 4 vocal rigs (Tracks 2..5, indices 1..4)
+-- 3. Configure identical Vocal Gate, ReaEQ & Dual ReaComp on all 4 vocal rigs (Tracks 2..5, indices 1..4)
 for tr_idx = 1, 4 do
   local tr = reaper.GetTrack(0, tr_idx)
   if tr then
+    local gate_fx = find_fx_by_subname(tr, "reagate")
+    if gate_fx >= 0 then
+      reaper.TrackFX_SetParam(tr, gate_fx, 0, db_to_gain(-55.0))
+    end
     local eq_fx = find_fx_by_subname(tr, "reaeq")
     if eq_fx >= 0 then
       set_eq(tr, eq_fx, {eq['hpf_hz']}, {eq['low_shelf_hz']}, {eq['low_shelf_db']}, {eq['mud_hz']}, {eq['mud_db']}, {eq['mud_bw']}, {eq['presence_hz']}, {eq['presence_db']}, {eq['presence_bw']}, {eq['air_hz']}, {eq['air_db']})
+    end
+    local comp_seen = 0
+    for fx_i = 0, reaper.TrackFX_GetCount(tr) - 1 do
+      local _, nm = reaper.TrackFX_GetFXName(tr, fx_i, "")
+      if nm and string.find(string.lower(nm), "reacomp", 1, true) then
+        comp_seen = comp_seen + 1
+        if comp_seen == 1 then
+          reaper.TrackFX_SetParam(tr, fx_i, 0, db_to_gain(-18.0)) -- Peak Catcher threshold
+          reaper.TrackFX_SetParam(tr, fx_i, 1, 0.030303)          -- 4:1 ratio
+        elseif comp_seen == 2 then
+          reaper.TrackFX_SetParam(tr, fx_i, 0, db_to_gain(-14.0)) -- Smooth Leveler threshold
+          reaper.TrackFX_SetParam(tr, fx_i, 1, 0.015152)          -- 2.5:1 ratio
+        end
+      end
     end
   end
 end
@@ -1299,7 +1346,7 @@ end
 -- 4. Track 7 (index 6): Vocal Echo Bus
 local echo_tr = reaper.GetTrack(0, 6)
 if echo_tr then
-  reaper.TrackFX_SetParam(echo_tr, 0, 0, 0.5)
+  reaper.TrackFX_SetParam(echo_tr, 0, 0, 1.0)
   reaper.TrackFX_SetParam(echo_tr, 0, 1, 0.0)
   reaper.TrackFX_SetParam(echo_tr, 0, 2, 1.0)
   reaper.TrackFX_SetParam(echo_tr, 0, 3, 0.0)
@@ -1308,14 +1355,14 @@ if echo_tr then
   reaper.TrackFX_SetParam(echo_tr, 0, 6, 0.190)
   reaper.TrackFX_SetParam(echo_tr, 0, 7, 0.011)
   reaper.TrackFX_SetParam(echo_tr, 0, 9, 1.0)
-  reaper.TrackFX_SetParam(echo_tr, 0, 10, 0.5)
+  reaper.TrackFX_SetParam(echo_tr, 0, 10, 1.0)
   set_eq(echo_tr, 1, 220.0, 250.0, 0.0, 500.0, 0.0, 1.0, 3200.0, -2.5, 1.0, 4500.0, -8.0)
 end
 
 -- 5. Track 8 (index 7): Vocal Reverb Bus
 local rev_tr = reaper.GetTrack(0, 7)
 if rev_tr then
-  reaper.TrackFX_SetParam(rev_tr, 0, 0, 0.5)
+  reaper.TrackFX_SetParam(rev_tr, 0, 0, 1.0)
   reaper.TrackFX_SetParam(rev_tr, 0, 1, 0.0)
   reaper.TrackFX_SetParam(rev_tr, 0, 2, {rev['room_size']:.2f})
   reaper.TrackFX_SetParam(rev_tr, 0, 5, {rev['predelay_norm']:.3f})
@@ -1422,7 +1469,7 @@ def toggle_rpp_rig_solo(rpp_text, active_rig_key, render_dir, render_stem,
             elif cur_track_name.startswith(("07 -", "08 -", "09 -")):
                 mute_val = 0 if include_buses_and_backing else 1
                 out_lines.append(f"{indent}MUTESOLO {mute_val} 0 0")
-            elif cur_track_name.startswith("10 -"):
+            elif cur_track_name.startswith(("10 -", "06B -")):
                 out_lines.append(f"{indent}MUTESOLO 1 0 0")
             else:
                 out_lines.append(line)
@@ -1431,9 +1478,125 @@ def toggle_rpp_rig_solo(rpp_text, active_rig_key, render_dir, render_stem,
     return "\n".join(out_lines) + "\n"
 
 
-def run_seed_vc_conversion(source_wav, target_ref_wav, out_wav, diffusion_steps=15,
-                           semi_shift=0, f0_condition=True, auto_f0_adjust=True):
-    """Run Plachtaa/seed-vc singing voice conversion (`f0_condition=True`) on Apple Silicon MPS / GPU / CPU."""
+def upsert_seedvc_rig_track(rpp_text, svc_vocal_wav, duration):
+    """Idempotently append muted Track `06B - Rig 4: Seed-VC AI Vocal` at the end of `rpp_text`.
+
+    Appending at the end keeps indices `0..8` (`Tracks 1..9`) intact for `AUXRECV`
+    sends while letting the user solo/unmute Rig 4 directly inside REAPER.
+    """
+    svc_path = Path(svc_vocal_wav).resolve()
+    dur = float(duration)
+
+    # Remove any previous `06B - Rig 4: Seed-VC AI Vocal` track block if present
+    lines = rpp_text.splitlines()
+    cleaned = []
+    i = 0
+    while i < len(lines):
+        if lines[i].lstrip().startswith("<TRACK"):
+            # Scan ahead to matching '>' at same nesting depth
+            depth = 1
+            j = i + 1
+            is_seedvc = False
+            while j < len(lines) and depth > 0:
+                st = lines[j].lstrip()
+                if st.startswith('NAME "06B - Rig 4:'):
+                    is_seedvc = True
+                if st.startswith("<"):
+                    depth += 1
+                elif st == ">":
+                    depth -= 1
+                j += 1
+            if is_seedvc:
+                i = j
+                continue
+        cleaned.append(lines[i])
+        i += 1
+
+    # Strip trailing project '>' so we can insert the track before it
+    while cleaned and not cleaned[-1].strip():
+        cleaned.pop()
+    if cleaned and cleaned[-1].strip() == ">":
+        cleaned.pop()
+
+    track_block = [
+        "  <TRACK",
+        '    NAME "06B - Rig 4: Seed-VC AI Vocal"',
+        "    VOLPAN 1.000000 0 -1 -1 1",
+        "    MUTESOLO 1 0 0",
+        "    NCHAN 2",
+        "    FX 1",
+        "    MAINSEND 1 0",
+        "    <ITEM",
+        "      POSITION 0.000000",
+        f"      LENGTH {dur:.6f}",
+        "      LOOP 0",
+        f'      NAME "{svc_path.name}"',
+        *sess.source_block(svc_path, dur, 6),
+        "    >",
+        "  >",
+        ">",
+    ]
+    return "\n".join([*cleaned, *track_block]) + "\n"
+
+
+# Upstream Plachtaa/seed-vc `inference.py` converts numpy float64 F0 arrays directly
+# via `torch.from_numpy(F0_ori).to(device)`, which raises `TypeError: Cannot convert a
+# MPS Tensor to float64 dtype` on Apple Silicon PyTorch MPS. This zero-mutation wrapper
+# coerces float64 tensors targeting `mps` to float32 while leaving CUDA/CPU untouched.
+_SEED_VC_MPS_RUNNER = """\
+import os, runpy, sys, torch
+
+_orig_to = torch.Tensor.to
+def _mps_safe_to(self, *args, **kwargs):
+    dev = kwargs.get("device", args[0] if args else None)
+    dev_str = str(getattr(dev, "device", dev) or "")
+    if dev_str.startswith("mps"):
+        if self.dtype == torch.float64:
+            self = _orig_to(self, torch.float32)
+        if kwargs.get("dtype") == torch.float64:
+            kwargs = dict(kwargs, dtype=torch.float32)
+        if len(args) >= 2 and args[1] == torch.float64:
+            args = (args[0], torch.float32, *args[2:])
+    return _orig_to(self, *args, **kwargs)
+torch.Tensor.to = _mps_safe_to
+
+_orig_tensor = torch.tensor
+def _mps_safe_tensor(data, *args, **kwargs):
+    if str(kwargs.get("device") or "").startswith("mps"):
+        dt = kwargs.get("dtype")
+        if dt == torch.float64 or (
+            dt is None and getattr(data, "dtype", None) is not None and str(data.dtype) == "float64"
+        ):
+            kwargs = dict(kwargs, dtype=torch.float32)
+    return _orig_tensor(data, *args, **kwargs)
+torch.tensor = _mps_safe_tensor
+
+_orig_as_tensor = torch.as_tensor
+def _mps_safe_as_tensor(data, dtype=None, device=None):
+    if str(device or "").startswith("mps"):
+        if dtype == torch.float64 or (
+            dtype is None and getattr(data, "dtype", None) is not None and str(data.dtype) == "float64"
+        ):
+            dtype = torch.float32
+    return _orig_as_tensor(data, dtype=dtype, device=device)
+torch.as_tensor = _mps_safe_as_tensor
+
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[0])))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def seed_vc_loudnorm_filter(source_stats, generated_stats, target_tp=-1.5):
+    """Build a two-pass EBU R128 `loudnorm` filter matching Seed-VC output to `source_stats` LUFS (`TP <= -1.0 dBTP`)."""
+    src_i = float(source_stats["i"])
+    target_i = round(max(-24.0, min(-12.0, src_i)), 2)
+    return S.loudnorm_filter(generated_stats, target_i, float(target_tp))
+
+
+def run_seed_vc_conversion(source_wav, target_ref_wav, out_wav, diffusion_steps=25,
+                           semi_shift=0, f0_condition=True, auto_f0_adjust=False):
+    """Run Plachtaa/seed-vc singing voice conversion (`f0_condition=True, auto_f0_adjust=False`) on MPS / GPU / CPU."""
     svc = hostenv.seed_vc_paths()
     if not svc["ready"]:
         S.die("Seed-VC is not installed. Run: bash scripts/install/seed-vc.sh")
@@ -1452,10 +1615,12 @@ def run_seed_vc_conversion(source_wav, target_ref_wav, out_wav, diffusion_steps=
     target_ref = Path(target_ref).resolve()
     out_wav = Path(out_wav).resolve()
     out_wav.parent.mkdir(parents=True, exist_ok=True)
+    src_stats = S.measure(source_wav)
 
     with tempfile.TemporaryDirectory(prefix="cs-seedvc-out-") as tmp_out:
         cmd = [
             str(svc["python"]),
+            "-c", _SEED_VC_MPS_RUNNER,
             str(svc["inference"]),
             "--source", str(source_wav),
             "--target", str(target_ref),
@@ -1469,42 +1634,91 @@ def run_seed_vc_conversion(source_wav, target_ref_wav, out_wav, diffusion_steps=
         print(f"🤖 running Seed-VC singing voice conversion (ref={target_ref.name}, steps={diffusion_steps}) …")
         env = dict(os.environ)
         env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
-        proc = subprocess.run(cmd, cwd=str(svc["repo"]), env=env, capture_output=True, text=True)
+        proc = subprocess.run(
+            cmd, cwd=str(svc["repo"]), env=env, capture_output=True, text=True, timeout=600
+        )
         if proc.returncode != 0:
             S.die(f"Seed-VC inference failed:\n{proc.stderr or proc.stdout}")
         generated = sorted(Path(tmp_out).glob("*.wav"))
         if not generated:
             S.die(f"Seed-VC did not emit a .wav file in {tmp_out}")
+        gen_stats = S.measure(generated[0])
+        af_chain = seed_vc_loudnorm_filter(src_stats, gen_stats, target_tp=-1.5)
         S.ffmpeg([
             "-i", str(generated[0]),
+            "-af", af_chain,
             "-ar", str(S.RATE), "-ac", "1", "-c:a", "pcm_s24le",
             str(out_wav),
         ])
     return out_wav
 
 
-def ensure_reaper_cfg_args():
-    """Return `['-cfgfile', ...]` when REAPER's default resource dir is read-only or lacks VST cache."""
-    res_dir = hostenv.reaper_resource_dir()
-    vst_ini = res_dir / "reaper-vstplugins_arm64.ini"
-    if res_dir.is_dir() and os.access(res_dir, os.W_OK) and vst_ini.is_file():
-        return []
-    cfg_dir = Path("/tmp/cs-reaper-cfg")
-    cfg_dir.mkdir(parents=True, exist_ok=True)
+def ensure_reaper_cfg_args(cfg_dir=None, res_dir=None, graillon_vst3=None):
+    """Return `['-cfgfile', ...]` when REAPER's default resource dir is read-only, unconfigured, or lacks VST3 cache."""
+    res_dir = Path(res_dir) if res_dir is not None else hostenv.reaper_resource_dir()
+    graillon = (
+        Path(graillon_vst3)
+        if graillon_vst3 is not None
+        else (hostenv.find_vst3("Auburn Sounds Graillon 3") or hostenv.find_vst3("Graillon 3"))
+    )
+    graillon_readable = bool(graillon and graillon.exists() and os.access(graillon, os.R_OK))
+
+    if cfg_dir is None and res_dir.is_dir() and os.access(res_dir, os.W_OK):
+        audio_cfg = hostenv.reaper_audio_settings()
+        vst_inis = [res_dir / name for name in hostenv.reaper_vst_ini_names() if (res_dir / name).is_file()]
+        au_names = hostenv.reaper_au_ini_names()
+        au_ready = (not au_names) or any((res_dir / name).is_file() for name in au_names)
+        if audio_cfg.get("configured") and vst_inis and au_ready:
+            if not graillon_readable or any(
+                "graillon" in p.read_text(encoding="utf-8", errors="replace").lower()
+                for p in vst_inis
+            ):
+                return []
+
+    cfg_dir = Path(cfg_dir) if cfg_dir is not None else hostenv.reaper_headless_cfg_dir()
+    cfg_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
     ini_path = cfg_dir / "reaper.ini"
+    headless_lines = hostenv.reaper_headless_ini_lines()
+    expected_ini = "\n".join(headless_lines) + "\n"
+
     # Never write `vstpath=` here: an explicit `vstpath=` overrides REAPER's default
     # internal FX directory (`/Applications/REAPER.app/Contents/Plugins/FX`) and
     # causes native ReaEQ/ReaComp/ReaGate to load as 3-param offline placeholders.
     # Leaving `[reaper]` without `vstpath=` lets REAPER scan both its built-in
-    # FX folder and standard system/user VST3 paths automatically.
-    if not ini_path.is_file():
-        ini_path.write_text("[reaper]\n", encoding="utf-8")
-    else:
+    # FX folder and standard system/user VST3 paths automatically, while headless
+    # audio keys prevent the first-run "select audio device driver" modal dialog.
+    need_ini_rewrite = not ini_path.is_file()
+    if not need_ini_rewrite:
         txt = ini_path.read_text(encoding="utf-8", errors="replace")
-        if "vstpath=" in txt or "vstpath64=" in txt:
-            ini_path.write_text("[reaper]\n", encoding="utf-8")
+        if "vstpath=" in txt or "vstpath64=" in txt or "vstpath_arm64=" in txt:
+            need_ini_rewrite = True
             for stale in cfg_dir.glob("reaper-vstplugins*.ini"):
                 stale.unlink(missing_ok=True)
+        elif any(req not in txt for req in headless_lines[1:]):
+            need_ini_rewrite = True
+    if need_ini_rewrite:
+        ini_path.write_text(expected_ini, encoding="utf-8")
+
+    # Seed empty AudioUnit caches on macOS when absent so headless runs never
+    # stall scanning unrelated third-party `.component` bundles.
+    for au_name in hostenv.reaper_au_ini_names():
+        au_path = cfg_dir / au_name
+        if not au_path.is_file():
+            au_path.write_text("[auplugins]\n", encoding="utf-8")
+        bc_path = cfg_dir / au_name.replace(".ini", "-bc.ini")
+        if not bc_path.is_file():
+            bc_path.write_text("", encoding="utf-8")
+
+    # Self-heal stale VST caches (e.g. written during an earlier sandboxed run
+    # where user VST3 paths were unreadable) so REAPER rescans Graillon 3.
+    if graillon_readable:
+        for vst_name in hostenv.reaper_vst_ini_names():
+            vst_cache = cfg_dir / vst_name
+            if vst_cache.is_file():
+                cache_txt = vst_cache.read_text(encoding="utf-8", errors="replace").lower()
+                if "graillon" not in cache_txt:
+                    vst_cache.unlink(missing_ok=True)
+
     return ["-cfgfile", str(ini_path)]
 
 
@@ -1525,7 +1739,7 @@ def apply_autotune_reascript(lua_path, report_path, headless_quit=True):
         )
         try:
             subprocess.run(
-                [binary, "-newinst", "-nosplash", *cfg_args, str(quit_lua)],
+                [binary, "-newinst", "-nosplash", "-ignoreerrors", *cfg_args, str(quit_lua)],
                 capture_output=True, text=True, timeout=45, check=False,
             )
         finally:
@@ -1544,7 +1758,7 @@ def apply_autotune_reascript(lua_path, report_path, headless_quit=True):
 
 
 def render_with_reaper(project_rpp, dst_wav):
-    """Render `project_rpp` to `dst_wav` via `REAPER -newinst -nosplash -renderproject`."""
+    """Render `project_rpp` to `dst_wav` via `REAPER -newinst -nosplash -ignoreerrors -renderproject`."""
     binary = sess.resolve_reaper_binary()
     if not binary:
         S.die("reaper not found. " + hostenv.package_hint("reaper"))
@@ -1552,14 +1766,13 @@ def render_with_reaper(project_rpp, dst_wav):
     dst_wav = Path(dst_wav)
     before = dst_wav.stat().st_mtime if dst_wav.exists() else 0
     subprocess.run(
-        [binary, "-newinst", "-nosplash", *cfg_args, "-renderproject", str(project_rpp)],
+        [binary, "-newinst", "-nosplash", "-ignoreerrors", *cfg_args, "-renderproject", str(project_rpp)],
         capture_output=True, text=True, timeout=300, check=False,
     )
     for _ in range(60):
         if dst_wav.exists() and dst_wav.stat().st_mtime > before and dst_wav.stat().st_size > 0:
             return True
-        import time as _time
-        _time.sleep(0.5)
+        time.sleep(0.5)
     return False
 
 
@@ -1586,6 +1799,9 @@ def benchmark_all_rigs(rpp_path, plan, ai_voice_ref=None):
     results = {}
     backing_wav = Path(plan["backing_file"]) if plan.get("backing_file") and Path(plan["backing_file"]).is_file() else None
 
+    for stale_tmp in rpp_path.parent.glob("_rig*_render.rpp"):
+        stale_tmp.unlink(missing_ok=True)
+
     for slug, rig_key, label in rig_specs:
         vocal_stem_name = f"{rpp_path.stem}.{slug}.vocal"
         vocal_wav = out_dir / f"{vocal_stem_name}.wav"
@@ -1595,9 +1811,11 @@ def benchmark_all_rigs(rpp_path, plan, ai_voice_ref=None):
             encoding="utf-8",
         )
         print(f"🎧 rendering {label} via REAPER → {vocal_wav.name} …")
-        if not render_with_reaper(tmp_rpp, vocal_wav):
-            S.die(f"REAPER failed to render {vocal_wav}")
-        tmp_rpp.unlink(missing_ok=True)
+        try:
+            if not render_with_reaper(tmp_rpp, vocal_wav):
+                S.die(f"REAPER failed to render {vocal_wav}")
+        finally:
+            tmp_rpp.unlink(missing_ok=True)
 
         # Also create a full studio mix preview (vocal + backing track) for human A/B listening
         mix_wav = out_dir / f"{rpp_path.stem}.{slug}.mix.wav"
@@ -1633,9 +1851,25 @@ def benchmark_all_rigs(rpp_path, plan, ai_voice_ref=None):
         slug = "rig4_seedvc"
         label = "Rig 4 — Seed-VC AI Singing Voice Conversion (MPS Zero-Shot Timbre + F0)"
         # Feed the pitch-corrected Graillon 3 (or ReaTune) vocal into Seed-VC so both pitch AND timbre are transformed!
-        pitch_locked_src = results.get("rig2_graillon3", results.get("rig1a_reatune", {}))["vocal_wav"]
+        src_entry = (
+            results.get("rig2_graillon3")
+            or results.get("rig1a_reatune")
+            or next(iter(results.values()), None)
+        )
+        pitch_locked_src = (
+            src_entry["vocal_wav"]
+            if src_entry and src_entry.get("vocal_wav")
+            else str(Path(plan["vocal_file"]).resolve())
+        )
         svc_vocal_wav = out_dir / f"{rpp_path.stem}.{slug}.vocal.wav"
-        run_seed_vc_conversion(pitch_locked_src, ai_voice_ref, svc_vocal_wav, diffusion_steps=15)
+        run_seed_vc_conversion(
+            pitch_locked_src, ai_voice_ref, svc_vocal_wav,
+            diffusion_steps=25, f0_condition=True, auto_f0_adjust=False,
+        )
+        rpp_path.write_text(
+            upsert_seedvc_rig_track(rpp_path.read_text(encoding="utf-8"), svc_vocal_wav, plan.get("duration", 12.0)),
+            encoding="utf-8",
+        )
         mix_wav = out_dir / f"{rpp_path.stem}.{slug}.mix.wav"
         if backing_wav:
             kar.mix_karaoke_audio(
@@ -1782,8 +2016,13 @@ def main():
         print(f"🚀 launching Seed-VC real-time GUI ({svc['realtime_gui']}) …")
         env = dict(os.environ)
         env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
-        subprocess.Popen([str(svc["python"]), str(svc["realtime_gui"])], cwd=str(svc["repo"]), env=env)
+        subprocess.Popen(
+            [str(svc["python"]), "-c", _SEED_VC_MPS_RUNNER, str(svc["realtime_gui"])],
+            cwd=str(svc["repo"]), env=env,
+        )
         return 0
+
+    ensure_audio_ml_venv()
 
     dst = Path(args.output or "out/autotune-studio/autotune-studio.rpp")
     if dst.suffix.lower() != ".rpp":
@@ -1947,11 +2186,14 @@ def main():
     elif args.ai_voice and vocal_take_wav and vocal_take_wav.is_file():
         svc_out = stem_base.with_name(f"{stem_base.name}.seedvc.wav")
         run_seed_vc_conversion(vocal_take_wav, args.ai_voice, svc_out)
+        dst.write_text(
+            upsert_seedvc_rig_track(dst.read_text(encoding="utf-8"), svc_out, plan.get("duration", 12.0)),
+            encoding="utf-8",
+        )
         S.report(svc_out, "Seed-VC AI singing voice stem")
 
     if args.open and not (args.apply_live or args.benchmark):
-        opener = "open" if hostenv.IS_MAC else "xdg-open"
-        subprocess.run([opener, str(dst)], check=False)
+        subprocess.run(hostenv.open_path_cmd(dst), check=False)
 
     return 0
 

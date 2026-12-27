@@ -744,6 +744,28 @@ class AudioRoutingAndKaraokeTest(unittest.TestCase):
         self.assertIn("10.0 ^ (db / 20.0)", lua)
         self.assertIn("0.00781250", lua)
 
+        with tempfile.TemporaryDirectory() as tmp:
+            vocal_wav = Path(tmp) / "vocal.wav"
+            vocal_wav.write_bytes(b"RIFF")
+            rpp_out = Path(tmp) / "produced.rpp"
+            prod_plan = {
+                **plan,
+                "vocal_file": str(vocal_wav),
+                "duration": 10.0,
+                "trim_start": 0.0,
+                "trim_length": 10.0,
+                "backing_gain_db": -5.0,
+                "automation_points": [(0.0, 1.0)],
+            }
+            session.build_produced_rpp(rpp_out, prod_plan, backing_path=None, markers=markers)
+            prod_text = rpp_out.read_text(encoding="utf-8")
+            self.assertIn("1920361016<56535472766238726561766572626174>", prod_text)
+            self.assertNotIn("1919252066", prod_text)
+            for sig in (session.REAGATE_STATE_B64[0], session.REAEQ_STATE_B64[0],
+                        session.REACOMP_STATE_B64[0], session.READELAY_STATE_B64[0],
+                        session.REAVERBATE_STATE_B64[0]):
+                self.assertIn(sig, prod_text)
+
 
 class SyncSkillsTest(unittest.TestCase):
     def test_git_returns_124_on_timeout(self):
@@ -1401,8 +1423,101 @@ class AutotunePureTest(unittest.TestCase):
             self.assertIn('RENDER_PATTERN "reatune_stem"', toggled)
 
             lua_code = at.build_autotune_lua(rpp, rep, plan)
+            self.assertIn('reaper.TrackFX_AddByName(gr_tr, "VST3: Graillon 3 (Auburn Sounds)", false, -1)', lua_code)
             self.assertIn('reaper.TrackFX_AddByName(gr_tr, "Graillon 3", false, -1)', lua_code)
             self.assertIn("reaper.TrackFX_SetParam(gr_tr, gr_fx, 63, 0.0)", lua_code)
+            self.assertIn("1920361016<56535472766238726561766572626174>", rpp_text)
+            for chunk_sig in (at.REAGATE_STATE_B64[0], at.REAEQ_STATE_B64[0], at.REACOMP_STATE_B64[0],
+                              at.READELAY_STATE_B64[0], at.REAVERBATE_STATE_B64[0]):
+                self.assertIn(chunk_sig, rpp_text)
+
+            # Upsert Seed-VC Rig 4 track idempotently and ensure rig solo mutes it
+            svc_wav = Path(tmp) / "seedvc.wav"
+            svc_wav.write_bytes(b"RIFF")
+            with_svc = at.upsert_seedvc_rig_track(rpp_text, svc_wav, 12.0)
+            with_svc_twice = at.upsert_seedvc_rig_track(with_svc, svc_wav, 12.0)
+            self.assertEqual(with_svc_twice.count('NAME "06B - Rig 4: Seed-VC AI Vocal"'), 1)
+            toggled_svc = at.toggle_rpp_rig_solo(with_svc_twice, "graillon", tmp, "gr_stem", include_buses_and_backing=False)
+            self.assertIn('NAME "06B - Rig 4: Seed-VC AI Vocal"\n    VOLPAN 1.000000 0 -1 -1 1\n    MUTESOLO 1 0 0', toggled_svc)
+
+    def test_graillon3_state_chunk_and_hostenv_reaper_helpers(self):
+        import base64
+        import struct
+
+        at = self.autotune
+        c_maj = at.scale_pitch_classes("C", "major")
+        lines = at.build_graillon3_state_b64(c_maj, midi_enable=True, smooth_norm=0.12, inertia_norm=0.05)
+        self.assertEqual(len(lines), 4)
+        payload = base64.b64decode("".join(lines[1:]))
+        self.assertEqual(len(payload), 312)
+        param_count = struct.unpack_from("<I", payload, 30)[0]
+        self.assertEqual(param_count, 65)
+        floats = struct.unpack_from("<65f", payload, 34)
+        self.assertAlmostEqual(floats[2 - 2], 0.707946, places=5)   # Wet Mix
+        self.assertEqual(floats[24 - 2], 1.0)                        # Allow C
+        self.assertEqual(floats[25 - 2], 0.0)                        # Disallow C#
+        self.assertEqual(floats[56 - 2], 1.0)                        # MIDI In Enabled
+        self.assertEqual(floats[63 - 2], 0.0)                        # PTM Enabled = no
+        self.assertEqual(floats[64 - 2], 1.0)                        # Correction = yes
+
+        self.assertTrue(hostenv.reaper_vst_ini_names())
+        self.assertEqual(hostenv.reaper_headless_ini_lines()[0], "[reaper]")
+        self.assertEqual(hostenv.open_path_cmd("/tmp/demo.rpp")[-1], "/tmp/demo.rpp")
+
+    def test_seedvc_loudnorm_headless_cfg_dir_and_stale_cache_self_heal(self):
+        import os
+
+        at = self.autotune
+        src_stats = {"i": -13.05, "tp": -5.77, "lra": 4.2, "thresh": -23.1, "offset": 0.1, "dual_mono": True}
+        gen_stats = {"i": -7.64, "tp": 0.03, "lra": 5.0, "thresh": -17.8, "offset": 0.0, "dual_mono": True}
+        af = at.seed_vc_loudnorm_filter(src_stats, gen_stats, target_tp=-1.5)
+        self.assertIn("loudnorm=I=-13.05:TP=-1.5:", af)
+        self.assertIn("measured_I=-7.64:measured_TP=0.03:", af)
+        self.assertIn("linear=true", af)
+
+        # Clamps hot source above -12 LUFS and ultra-quiet source below -24 LUFS
+        hot_af = at.seed_vc_loudnorm_filter({**src_stats, "i": -6.0}, gen_stats)
+        self.assertIn("loudnorm=I=-12.0:TP=-1.5:", hot_af)
+        quiet_af = at.seed_vc_loudnorm_filter({**src_stats, "i": -32.0}, gen_stats)
+        self.assertIn("loudnorm=I=-24.0:TP=-1.5:", quiet_af)
+
+        # Per-UID 0700 headless config directory + symlink and wrong-owner refusal
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = hostenv.reaper_headless_cfg_dir(base_dir=tmp)
+            self.assertEqual(cfg.name, f"cs-reaper-cfg-{os.getuid()}")
+            self.assertEqual(cfg.stat().st_mode & 0o777, 0o700)
+
+            with mock.patch("os.getuid", return_value=os.getuid() + 9999):
+                fake_dir = Path(tmp) / f"cs-reaper-cfg-{os.getuid()}"
+                fake_dir.mkdir(exist_ok=True)
+                with self.assertRaises(PermissionError):
+                    hostenv.reaper_headless_cfg_dir(base_dir=tmp)
+
+            sym_root = Path(tmp) / "symroot"
+            sym_root.mkdir()
+            target_dir = Path(tmp) / "real"
+            target_dir.mkdir()
+            (sym_root / f"cs-reaper-cfg-{os.getuid()}").symlink_to(target_dir)
+            with self.assertRaises(PermissionError):
+                hostenv.reaper_headless_cfg_dir(base_dir=sym_root)
+
+            # Stale VST cache self-heal in ensure_reaper_cfg_args
+            test_cfg = Path(tmp) / "reaper-cfg"
+            test_cfg.mkdir()
+            graillon_bundle = Path(tmp) / "Auburn Sounds Graillon 3.vst3"
+            graillon_bundle.mkdir()
+            vst_name = hostenv.reaper_vst_ini_names()[0]
+            stale_cache = test_cfg / vst_name
+            stale_cache.write_text("[vstcache]\nreaeq.vst.dylib=1,2,ReaEQ\n", encoding="utf-8")
+
+            args = at.ensure_reaper_cfg_args(cfg_dir=test_cfg, graillon_vst3=graillon_bundle)
+            self.assertEqual(args, ["-cfgfile", str(test_cfg / "reaper.ini")])
+            self.assertFalse(stale_cache.exists())  # unlinked because Graillon was missing!
+
+            fresh_cache = test_cfg / vst_name
+            fresh_cache.write_text("[vstcache]\nAuburn_Sounds_Graillon_3.vst3=1,2,Graillon 3\n", encoding="utf-8")
+            at.ensure_reaper_cfg_args(cfg_dir=test_cfg, graillon_vst3=graillon_bundle)
+            self.assertTrue(fresh_cache.exists())   # preserved when Graillon is indexed!
 
 
 class StudioPresetsTest(unittest.TestCase):
