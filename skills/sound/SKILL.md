@@ -158,6 +158,29 @@ you whether it hit the target.
    * **Rig 4 (`--ai-voice`)** — Zero-shot singing voice conversion via `Plachtaa/seed-vc` on Apple
      Silicon `MPS` (`f0_condition=True, auto_f0_adjust=True`).
 
+9. **Spin up reusable REAPER + OBS Studio recording & YouTube karaoke presets (`studio.py`):**
+
+   ```bash
+   python3 scripts/studio.py --list
+   python3 scripts/studio.py acoustic-vocal --name my-song --open --obs
+   python3 scripts/studio.py youtube-karaoke --url "https://www.youtube.com/watch?v=..." \
+     --name my-karaoke --tempo 98 --open --obs
+   python3 scripts/studio.py produce-karaoke --session out/my-karaoke --apply-live
+   ```
+
+   Presets are stored in `templates/sound/presets.json`:
+   * **`acoustic-vocal`** — 48 kHz / 24-bit REAPER session with Track 1 (`Acoustic Guitar (Line 1)`,
+     `ReaGate` fan rejection, `JS: loser/TransientController` nylon soft-pluck shaper, 5-band `ReaEQ`
+     classical nylon or `--guitar-style steel` voicing, `ReaComp` soft nylon envelope), Track 2
+     (`Lead Vocals (Line 2)`, `ReaGate` fan rejection + `115 Hz` HPF `ReaEQ`), Track 3 (`Comfort
+     Reverb` monitoring bus), and matched `1080p30` hardware-encoded Hybrid MP4 OBS Studio capture
+     (`Acoustic-Vocal-Studio` profile/scene, `Volt 276` scratch sync audio with `Monitor Off`, saving
+     into `out/<slug>/video/` without touching any existing OBS profiles).
+   * **`youtube-karaoke`** — pulls a YouTube karaoke track (`yt-dlp` 1080p MP4 + 24-bit WAV), extracts
+     OCR lyrics into REAPER timeline markers, syncs the muted lyric video for `Cmd+Shift+V`, arms
+     `Lead Vocals` on Line 2 (`--vocal-input 2`) with zero-latency fan rejection, optionally pairs
+     with OBS Studio (`--obs`), and recalls full studio mastering afterwards via `produce-karaoke`.
+
 ---
 
 ## 💡 Concrete Example
@@ -346,3 +369,7 @@ python3 scripts/autotune.py --karaoke-backing out/over-each-other/backing-track.
 *   **NEVER** emit overlapping MIDI notes in `<stem>.melody.mid` for `Graillon 3`. Its MIDI pitch
     guide is monophonic; `autotune.quantize_f0_to_midi_events()` enforces a minimum gap between
     each `note_off` and the next `note_on`.
+*   **NEVER** overwrite a user's existing OBS Studio profile (e.g. `Untitled`) or copy OAuth tokens
+    into `templates/sound/presets.json`. `studio.py` always writes an isolated `Acoustic-Vocal-Studio`
+    profile/scene collection and sets `monitoring_type: 0` (Monitor Off) on OBS scratch audio so
+    OBS never doubles REAPER's headphone monitoring.
