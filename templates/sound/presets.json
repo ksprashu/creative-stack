@@ -1,0 +1,220 @@
+{
+  "version": 1,
+  "presets": {
+    "acoustic-vocal": {
+      "description": "Simultaneous Acoustic Guitar (Line 1) + Lead Vocals (Line 2) tracking in REAPER with zero-latency fan/room noise rejection, Classical Nylon guitar voicing, Comfort Reverb monitoring bus, and matched 1080p30 hardware-encoded OBS Studio capture.",
+      "reaper": {
+        "sample_rate": 48000,
+        "tempo": 100.0,
+        "record_cfg_b64": "ZXZhdxgAAQ==",
+        "guitar": {
+          "name": "Acoustic Guitar (Line 1)",
+          "input_channel": 1,
+          "monitoring": true,
+          "color_rgb": [217, 140, 62],
+          "reverb_send_db": -18.0,
+          "gate": {
+            "threshold_db": -44.0,
+            "attack_ms": 4.0,
+            "hold_ms": 150.0,
+            "release_ms": 350.0,
+            "hipass_hz": 220.0,
+            "lowpass_hz": 5500.0,
+            "dry_db": -14.0,
+            "hysteresis_db": -5.0
+          },
+          "voicings": {
+            "nylon": {
+              "transient": {
+                "enabled": true,
+                "attack_pct": -42.0,
+                "sustain_pct": 12.0,
+                "output_db": 1.5
+              },
+              "eq_label": "VST: ReaEQ (Cockos) - Classical Nylon Voicing",
+              "eq": {
+                "hpf_hz": 85.0,
+                "low_shelf_hz": 240.0,
+                "low_shelf_db": 2.5,
+                "band1_hz": 700.0,
+                "band1_db": 1.8,
+                "band1_bw": 1.2,
+                "band2_hz": 3100.0,
+                "band2_db": -6.5,
+                "band2_bw": 1.35,
+                "high_shelf_hz": 5200.0,
+                "high_shelf_db": -9.5,
+                "high_shelf_bw": 1.4
+              },
+              "comp_label": "VST: ReaComp (Cockos) - Soft Nylon Envelope",
+              "comp": {
+                "enabled": true,
+                "threshold_db": -20.0,
+                "ratio": 2.2,
+                "attack_ms": 1.5,
+                "release_ms": 120.0,
+                "knee_db": 6.0
+              }
+            },
+            "steel": {
+              "transient": {
+                "enabled": false,
+                "attack_pct": 0.0,
+                "sustain_pct": 0.0,
+                "output_db": 0.0
+              },
+              "eq_label": "VST: ReaEQ (Cockos) - Acoustic Steel Tone",
+              "eq": {
+                "hpf_hz": 80.0,
+                "low_shelf_hz": 140.0,
+                "low_shelf_db": 0.0,
+                "band1_hz": 220.0,
+                "band1_db": -2.0,
+                "band1_bw": 0.9,
+                "band2_hz": 4500.0,
+                "band2_db": 1.5,
+                "band2_bw": 1.1,
+                "high_shelf_hz": 10000.0,
+                "high_shelf_db": 1.5,
+                "high_shelf_bw": 1.2
+              },
+              "comp_label": "VST: ReaComp (Cockos) - Acoustic Glue (Bypassed)",
+              "comp": {
+                "enabled": false,
+                "threshold_db": -18.0,
+                "ratio": 2.5,
+                "attack_ms": 15.0,
+                "release_ms": 80.0,
+                "knee_db": 0.0
+              }
+            }
+          }
+        },
+        "vocals": {
+          "name": "Lead Vocals (Line 2)",
+          "input_channel": 2,
+          "monitoring": true,
+          "color_rgb": [58, 150, 205],
+          "reverb_send_db": -15.0,
+          "gate": {
+            "threshold_db": -38.0,
+            "attack_ms": 3.0,
+            "hold_ms": 90.0,
+            "release_ms": 240.0,
+            "hipass_hz": 240.0,
+            "lowpass_hz": 5000.0,
+            "dry_db": -16.0,
+            "hysteresis_db": -5.0
+          },
+          "eq_label": "VST: ReaEQ (Cockos) - Vocal Fan HPF & Clarity",
+          "eq": {
+            "hpf_hz": 115.0,
+            "low_shelf_hz": 180.0,
+            "low_shelf_db": 0.0,
+            "band1_hz": 300.0,
+            "band1_db": -2.5,
+            "band1_bw": 0.85,
+            "band2_hz": 3500.0,
+            "band2_db": 2.0,
+            "band2_bw": 1.1,
+            "high_shelf_hz": 10000.0,
+            "high_shelf_db": 0.5,
+            "high_shelf_bw": 1.4
+          },
+          "comp_label": "VST: ReaComp (Cockos) - Vocal Leveler (Bypassed)",
+          "comp": {
+            "enabled": false,
+            "threshold_db": -16.0,
+            "ratio": 3.0,
+            "attack_ms": 10.0,
+            "release_ms": 60.0,
+            "knee_db": 0.0
+          }
+        },
+        "reverb_bus": {
+          "name": "Comfort Reverb (Monitoring Bus)",
+          "color_rgb": [135, 115, 185],
+          "volume_db": -3.0,
+          "room_size": 0.58,
+          "dampening": 0.55,
+          "width": 1.0,
+          "predelay_norm": 0.04,
+          "eq": {
+            "hpf_hz": 250.0,
+            "low_shelf_hz": 250.0,
+            "low_shelf_db": 0.0,
+            "band1_hz": 350.0,
+            "band1_db": -2.0,
+            "band1_bw": 0.9,
+            "band2_hz": 2500.0,
+            "band2_db": 0.0,
+            "band2_bw": 1.0,
+            "high_shelf_hz": 6500.0,
+            "high_shelf_db": -5.0,
+            "high_shelf_bw": 1.2
+          }
+        }
+      },
+      "obs": {
+        "profile_name": "Acoustic-Vocal-Studio",
+        "collection_name": "Acoustic-Vocal-Studio",
+        "scene_name": "Performance Cam (OBSBOT Tiny 2)",
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "rec_format": "hybrid_mp4",
+        "rec_quality": "HQ",
+        "audio_bitrate_kbps": 320,
+        "sample_rate": 48000,
+        "camera_preference": [
+          "OBSBOT Tiny 2",
+          "OBSBOT Virtual Camera",
+          "MacBook Pro Camera"
+        ],
+        "camera_preset": "AVCaptureSessionPreset1920x1080",
+        "scratch_audio_name": "Volt 276 (Scratch Sync Audio)",
+        "scratch_audio_device_id": "default",
+        "scratch_audio_monitoring": 0
+      }
+    },
+    "youtube-karaoke": {
+      "description": "Pull a YouTube karaoke track (1080p MP4 + 48 kHz 24-bit WAV backing), extract timestamped lyric cues via OCR into REAPER timeline markers, arm Lead Vocals on Line 2 with zero-latency fan rejection, and sync the muted lyric video for Cmd+Shift+V teleprompter playback (plus one-command post-take mastering and optional OBS capture).",
+      "reaper": {
+        "sample_rate": 48000,
+        "default_tempo": 98.0,
+        "vocal_input_channel": 2,
+        "monitoring": true,
+        "ocr_lyrics": true,
+        "video_teleprompter_shortcut": "Cmd+Shift+V",
+        "vocal_gate": {
+          "threshold_db": -38.0,
+          "attack_ms": 3.0,
+          "hold_ms": 90.0,
+          "release_ms": 240.0,
+          "hipass_hz": 240.0,
+          "lowpass_hz": 5000.0,
+          "dry_db": -16.0,
+          "hysteresis_db": -5.0
+        },
+        "vocal_eq": {
+          "hpf_hz": 115.0,
+          "low_shelf_hz": 180.0,
+          "low_shelf_db": 0.0,
+          "band1_hz": 300.0,
+          "band1_db": -2.5,
+          "band1_bw": 0.85,
+          "band2_hz": 3500.0,
+          "band2_db": 2.0,
+          "band2_bw": 1.1,
+          "high_shelf_hz": 10000.0,
+          "high_shelf_db": 0.5,
+          "high_shelf_bw": 1.4
+        }
+      },
+      "obs": {
+        "profile_name": "Acoustic-Vocal-Studio",
+        "collection_name": "Acoustic-Vocal-Studio"
+      }
+    }
+  }
+}
