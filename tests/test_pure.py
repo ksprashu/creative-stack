@@ -49,6 +49,7 @@ import record  # noqa: E402
 import scan  # noqa: E402
 import segment  # noqa: E402
 import session  # noqa: E402
+import studio  # noqa: E402
 import sync_skills  # noqa: E402
 import timeline  # noqa: E402
 import vidscan  # noqa: E402
@@ -1402,6 +1403,75 @@ class AutotunePureTest(unittest.TestCase):
             lua_code = at.build_autotune_lua(rpp, rep, plan)
             self.assertIn('reaper.TrackFX_AddByName(gr_tr, "Graillon 3", false, -1)', lua_code)
             self.assertIn("reaper.TrackFX_SetParam(gr_tr, gr_fx, 63, 0.0)", lua_code)
+
+
+class StudioPresetsTest(unittest.TestCase):
+    def test_presets_catalog_contains_acoustic_vocal_and_youtube_karaoke(self):
+        doc = studio.load_presets()
+        self.assertIn("acoustic-vocal", doc["presets"])
+        self.assertIn("youtube-karaoke", doc["presets"])
+        av = doc["presets"]["acoustic-vocal"]
+        self.assertEqual(av["reaper"]["guitar"]["input_channel"], 1)
+        self.assertEqual(av["reaper"]["vocals"]["input_channel"], 2)
+        self.assertIn("nylon", av["reaper"]["guitar"]["voicings"])
+        self.assertIn("steel", av["reaper"]["guitar"]["voicings"])
+        yk = doc["presets"]["youtube-karaoke"]
+        self.assertEqual(yk["reaper"]["vocal_input_channel"], 2)
+        self.assertTrue(yk["reaper"]["ocr_lyrics"])
+
+    def test_parse_cameras_and_choose_camera(self):
+        sample = json.dumps({
+            "SPCameraDataType": [
+                {"_name": "MacBook Pro Camera", "spcamera_unique-id": "MBP-UID", "spcamera_model-id": "Mac"},
+                {"_name": "OBSBOT Tiny 2", "spcamera_unique-id": "0x11140003564fef8", "spcamera_model-id": "UVC"},
+            ]
+        })
+        cams = hostenv.parse_system_profiler_cameras(sample)
+        self.assertEqual(len(cams), 2)
+        chosen = studio.choose_camera(cams, preference=["OBSBOT Tiny 2", "MacBook Pro Camera"])
+        self.assertEqual(chosen["uid"], "0x11140003564fef8")
+        explicit = studio.choose_camera(cams, requested="macbook")
+        self.assertEqual(explicit["name"], "MacBook Pro Camera")
+
+    def test_acoustic_vocal_rpp_and_lua_builders(self):
+        preset = studio.load_presets()["presets"]["acoustic-vocal"]
+        rpp = studio.build_acoustic_vocal_rpp(preset, guitar_input=1, vocal_input=2, guitar_style="nylon")
+        self.assertIn("REC 1 0 1 0 0 0 0 0", rpp)  # Line 1 -> index 0
+        self.assertIn("REC 1 1 1 0 0 0 0 0", rpp)  # Line 2 -> index 1
+        self.assertIn("ZXZhdxgAAQ==", rpp)         # 24-bit WAV
+        self.assertIn("loser/TransientController", rpp)
+        self.assertIn("Classical Nylon Voicing", rpp)
+        self.assertIn("Comfort Reverb (Monitoring Bus)", rpp)
+
+        lua = studio.build_acoustic_vocal_lua(
+            "/tmp/test.rpp", "/tmp/report.txt", preset,
+            guitar_input=1, vocal_input=2, guitar_style="nylon",
+        )
+        self.assertIn("db_to_gain", lua)
+        self.assertIn('SetMediaTrackInfo_Value(gtr_tr, "I_RECINPUT", 0)', lua)
+        self.assertIn('SetMediaTrackInfo_Value(vox_tr, "I_RECINPUT", 1)', lua)
+        self.assertIn("tune_reagate", lua)
+
+    def test_youtube_karaoke_lua_and_obs_config_builders(self):
+        doc = studio.load_presets()
+        yk = doc["presets"]["youtube-karaoke"]
+        obs_cfg = doc["presets"]["acoustic-vocal"]["obs"]
+
+        klua = studio.build_karaoke_track_setup_lua("/tmp/k.rpp", "/tmp/k.txt", yk, vocal_input=2)
+        self.assertIn('SetMediaTrackInfo_Value(vox_tr, "I_RECINPUT", 1)', klua)
+        self.assertIn("Vocal Fan & Room Gate", klua)
+
+        ini = studio.build_obs_profile_ini(obs_cfg, "/tmp/demo-video")
+        self.assertIn("RecFormat2=hybrid_mp4", ini)
+        self.assertIn("FPSCommon=30", ini)
+        self.assertIn("SampleRate=48000", ini)
+        self.assertNotIn("RefreshToken", ini)
+
+        scene = studio.build_obs_scene_json(obs_cfg, {"name": "OBSBOT Tiny 2", "uid": "0x11140003564fef8"})
+        self.assertEqual(scene["name"], "Acoustic-Vocal-Studio")
+        self.assertFalse(scene["AuxAudioDevice1"]["muted"])
+        self.assertEqual(scene["AuxAudioDevice1"]["monitoring_type"], 0)
+        self.assertEqual(scene["sources"][1]["name"], "OBSBOT Tiny 2")
 
 
 if __name__ == "__main__":
