@@ -81,6 +81,46 @@ def reaper_delay_musical_norm(eighth_notes=2.0):
     return max(0.0, min(1.0, val))
 
 
+# Default initialized VST host state chunks for Cockos native plugins. Without a
+# state header + payload inside `<VST ...>`, REAPER 7.80 opens the FX slot as an
+# uninitialized 3-parameter offline placeholder (`Bypass`, `Wet`, `Delta`).
+REAGATE_VST_ID = "1919248244<56535472656774726561676174650000>"
+REAEQ_VST_ID = "1919247729<56535472656571726561657100000000>"
+REACOMP_VST_ID = "1919247213<5653547265636D726561636F6D700000>"
+READELAY_VST_ID = "1919247468<5653547265646C72656164656C617900>"
+REAVERBATE_VST_ID = "1920361016<56535472766238726561766572626174>"
+
+REAGATE_STATE_B64 = [
+    "dGdlcu9e7f4EAAAAAQAAAAAAAAACAAAAAAAAAAQAAAAAAAAACAAAAAAAAAACAAAAAQAAAAAAAAACAAAAAAAAAFwAAAAAAAAAAAAQAA==",
+    "776t3g3wrd6c0QczppvEOwrXozwAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAACc0QczAACAP5zRBzMAAIA/AAAAAAAAAAAAAAAALBYLPwAAAAAAAAAAAAAAAAAAAAA=",
+    "AAAQAAAA",
+]
+
+REAEQ_STATE_B64 = [
+    "cWVlcu5e7f4CAAAAAQAAAAAAAAACAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAAzQAAAAEAAAAAABAA",
+    "IQAAAAUAAAAAAAAAAQAAAAAAAAAAAFlAAAAAAAAA8D+amZmZmZnpPwEIAAAAAQAAAAAAAAAAwHJAAAAAAAAA8D8AAAAAAAAAQAEIAAAAAQAAAAAAAAAAQI9AAAAAAAAA8D8AAAAAAAAAQAEBAAAAAQAAAAAAAAAAiLNAAAAAAAAA8D+amZmZmZnpPwEEAAAAAAAAAAAAAAAAAFlAAAAAAAAA8D8AAAAAAAAAQAEBAAAAAQAAAAAAAAAAAPA/AAAAAAAAAAAAAAAAAgABAA==",
+    "AAAQAAAA",
+]
+
+REACOMP_STATE_B64 = [
+    "bWNlcu9e7f4EAAAAAQAAAAAAAAACAAAAAAAAAAQAAAAAAAAACAAAAAAAAAACAAAAAQAAAAAAAAACAAAAAAAAAFwAAAAAAAAAAAAQAA==",
+    "776t3g3wrd4AAIA/ED74PKabxDsK16M8AAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAnNEHMwAAgD8AAAAAzcxMPQAAAAAAAAAAAAAAAAAAgD4AAAAAAAAAAAAAAAA=",
+    "AAAQAAAA",
+]
+
+READELAY_STATE_B64 = [
+    "bGRlcu5e7f4CAAAAAQAAAAAAAAACAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAATAAAAAEAAAAAABAA",
+    "AAAAAAAAAAAAAQAAACwAAAACAAAAAAAAAEMCAD8AAIA/AAAAAAAAgD8AAAAAAAAAPJzRBzMAAIA/AAAAAAAAgD8AAIA/AACAPwAAAD8=",
+    "AAAQAAAA",
+]
+
+REAVERBATE_STATE_B64 = [
+    "OGJ2cu9e7f4CAAAAAQAAAAAAAAACAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAAKAAAAAAAAAAAABAA",
+    "776t3g3wrd5DAgA/AACAP5eWlj4AAAA/AACAPwAAAAAAAIA/AAAAAA==",
+    "AAAQAAAA",
+]
+
+
 def parse_track(spec):
     """'file.wav', 'file.wav@4.0' or 'file.wav@4.0:-16' -> (Path, start, gain)."""
     path, _, rest = spec.partition("@")
@@ -287,7 +327,7 @@ def source_block(path, length, indent):
         # format; a reference keeps bed.py as the single source of truth.
         return [f"{pad}<SOURCE MIDIFILE", f'{pad}  FILE "{path}"', f"{pad}>"]
     if suf in (".mp4", ".mov", ".mkv", ".webm", ".avi"):
-        return [f"{pad}<SOURCE VIDEO", f'{pad}  FILE "{path}"', f"{pad}>"]
+        return [f"{pad}<SOURCE VIDEO", f"{pad}  AUDIO 0", f'{pad}  FILE "{path}"', f"{pad}>"]
     return [f"{pad}<SOURCE WAVE", f'{pad}  FILE "{path}"', f"{pad}>"]
 
 
@@ -361,7 +401,7 @@ end
 -- 3. Track 2: Vocal Echo (Stereo Delay Bus) -> FX 0 is ReaDelay, FX 1 is ReaEQ
 local echo_tr = reaper.GetTrack(0, 1)
 if echo_tr then
-  reaper.TrackFX_SetParam(echo_tr, 0, 0, 0.5)        -- Wet: +0.0 dB (100% wet bus)
+  reaper.TrackFX_SetParam(echo_tr, 0, 0, 1.0)        -- Wet: +0.0 dB (100% wet bus)
   reaper.TrackFX_SetParam(echo_tr, 0, 1, 0.0)        -- Dry: -inf dB
   reaper.TrackFX_SetParam(echo_tr, 0, 2, 1.0)        -- Tap 1: Enabled ON
   reaper.TrackFX_SetParam(echo_tr, 0, 3, 0.0)        -- Length (time): 0.0 ms (use musical tempo)
@@ -370,14 +410,14 @@ if echo_tr then
   reaper.TrackFX_SetParam(echo_tr, 0, 6, 0.190)      -- Lowpass: ~3800 Hz
   reaper.TrackFX_SetParam(echo_tr, 0, 7, 0.011)      -- Hipass: ~220 Hz
   reaper.TrackFX_SetParam(echo_tr, 0, 9, 1.0)        -- Stereo width: 1.00
-  reaper.TrackFX_SetParam(echo_tr, 0, 10, 0.5)       -- Tap 1 Volume: +0.0 dB
+  reaper.TrackFX_SetParam(echo_tr, 0, 10, 1.0)       -- Tap 1 Volume: +0.0 dB
   set_eq(echo_tr, 1, 220.0, 250.0, 0.0, 500.0, 0.0, 1.0, 3200.0, -2.5, 1.0, 4500.0, -8.0)
 end
 
 -- 4. Track 3: Vocal Reverb (Lush Plate Bus) -> FX 0 is ReaVerbate, FX 1 is ReaEQ
 local rev_tr = reaper.GetTrack(0, 2)
 if rev_tr then
-  reaper.TrackFX_SetParam(rev_tr, 0, 0, 0.5)         -- Wet: +0.0 dB
+  reaper.TrackFX_SetParam(rev_tr, 0, 0, 1.0)         -- Wet: +0.0 dB
   reaper.TrackFX_SetParam(rev_tr, 0, 1, 0.0)         -- Dry: -inf dB
   reaper.TrackFX_SetParam(rev_tr, 0, 2, {rev['room_size']:.2f})      -- Room size
   reaper.TrackFX_SetParam(rev_tr, 0, 5, {rev['predelay_norm']:.3f})     -- Initial pre-delay
@@ -476,10 +516,12 @@ def build_produced_rpp(dst, plan, backing_path, video_path=None, markers=None,
         "    LASTSEL 0",
         "    DOCKED 0",
         "    BYPASS 0 0 0",
-        f'    <VST "VST: ReaEQ (Cockos) - Mastering Tone" {eq_lib} 0 "" 1919247729<56535472656571726561657100000000> ""',
+        f'    <VST "VST: ReaEQ (Cockos) - Mastering Tone" {eq_lib} 0 "" {REAEQ_VST_ID} ""',
+        *[f"      {ln}" for ln in REAEQ_STATE_B64],
         "    >",
         "    BYPASS 0 0 0",
-        f'    <VST "VST: ReaComp (Cockos) - Master Bus Glue" {comp_lib} 0 "" 1919247213<5653547265636D726561636F6D700000> ""',
+        f'    <VST "VST: ReaComp (Cockos) - Master Bus Glue" {comp_lib} 0 "" {REACOMP_VST_ID} ""',
+        *[f"      {ln}" for ln in REACOMP_STATE_B64],
         "    >",
         "    BYPASS 0 0 0",
         '    <JS loser/masterLimiter ""',
@@ -522,16 +564,20 @@ def build_produced_rpp(dst, plan, backing_path, video_path=None, markers=None,
         "      LASTSEL 1",
         "      DOCKED 0",
         "      BYPASS 0 0 0",
-        f'      <VST "VST: ReaGate (Cockos) - Vocal Silence Gate" {gate_lib} 0 "" 1919248244<56535472656774726561676174650000> ""',
+        f'      <VST "VST: ReaGate (Cockos) - Vocal Silence Gate" {gate_lib} 0 "" {REAGATE_VST_ID} ""',
+        *[f"        {ln}" for ln in REAGATE_STATE_B64],
         "      >",
         "      BYPASS 0 0 0",
-        f'      <VST "VST: ReaEQ (Cockos) - Vocal Presence & Air" {eq_lib} 0 "" 1919247729<56535472656571726561657100000000> ""',
+        f'      <VST "VST: ReaEQ (Cockos) - Vocal Presence & Air" {eq_lib} 0 "" {REAEQ_VST_ID} ""',
+        *[f"        {ln}" for ln in REAEQ_STATE_B64],
         "      >",
         "      BYPASS 0 0 0",
-        f'      <VST "VST: ReaComp (Cockos) - Peak Catcher (4:1)" {comp_lib} 0 "" 1919247213<5653547265636D726561636F6D700000> ""',
+        f'      <VST "VST: ReaComp (Cockos) - Peak Catcher (4:1)" {comp_lib} 0 "" {REACOMP_VST_ID} ""',
+        *[f"        {ln}" for ln in REACOMP_STATE_B64],
         "      >",
         "      BYPASS 0 0 0",
-        f'      <VST "VST: ReaComp (Cockos) - Smooth Leveler (2.5:1)" {comp_lib} 0 "" 1919247213<5653547265636D726561636F6D700000> ""',
+        f'      <VST "VST: ReaComp (Cockos) - Smooth Leveler (2.5:1)" {comp_lib} 0 "" {REACOMP_VST_ID} ""',
+        *[f"        {ln}" for ln in REACOMP_STATE_B64],
         "      >",
         "      BYPASS 0 0 0",
         '      <JS Liteon/deesser ""',
@@ -565,10 +611,12 @@ def build_produced_rpp(dst, plan, backing_path, video_path=None, markers=None,
         "      LASTSEL 0",
         "      DOCKED 0",
         "      BYPASS 0 0 0",
-        f'      <VST "VST: ReaDelay (Cockos) - Slap & Stereo Echo" {delay_lib} 0 "" 1919247468<5653547265646C72656164656C617900> ""',
+        f'      <VST "VST: ReaDelay (Cockos) - Slap & Stereo Echo" {delay_lib} 0 "" {READELAY_VST_ID} ""',
+        *[f"        {ln}" for ln in READELAY_STATE_B64],
         "      >",
         "      BYPASS 0 0 0",
-        f'      <VST "VST: ReaEQ (Cockos) - Warm Echo Filter" {eq_lib} 0 "" 1919247729<56535472656571726561657100000000> ""',
+        f'      <VST "VST: ReaEQ (Cockos) - Warm Echo Filter" {eq_lib} 0 "" {REAEQ_VST_ID} ""',
+        *[f"        {ln}" for ln in REAEQ_STATE_B64],
         "      >",
         "    >",
         "  >",
@@ -588,10 +636,12 @@ def build_produced_rpp(dst, plan, backing_path, video_path=None, markers=None,
         "      LASTSEL 0",
         "      DOCKED 0",
         "      BYPASS 0 0 0",
-        f'      <VST "VST: ReaVerbate (Cockos) - Lush Vocal Plate" {verb_lib} 0 "" 1919252066<56535472657662726561766572626174> ""',
+        f'      <VST "VST: ReaVerbate (Cockos) - Lush Vocal Plate" {verb_lib} 0 "" {REAVERBATE_VST_ID} ""',
+        *[f"        {ln}" for ln in REAVERBATE_STATE_B64],
         "      >",
         "      BYPASS 0 0 0",
-        f'      <VST "VST: ReaEQ (Cockos) - Abbey Road Reverb Curve" {eq_lib} 0 "" 1919247729<56535472656571726561657100000000> ""',
+        f'      <VST "VST: ReaEQ (Cockos) - Abbey Road Reverb Curve" {eq_lib} 0 "" {REAEQ_VST_ID} ""',
+        *[f"        {ln}" for ln in REAEQ_STATE_B64],
         "      >",
         "    >",
         "  >",
@@ -611,7 +661,8 @@ def build_produced_rpp(dst, plan, backing_path, video_path=None, markers=None,
             "      LASTSEL 0",
             "      DOCKED 0",
             "      BYPASS 0 0 0",
-            f'      <VST "VST: ReaEQ (Cockos) - Vocal Pocket Carve" {eq_lib} 0 "" 1919247729<56535472656571726561657100000000> ""',
+            f'      <VST "VST: ReaEQ (Cockos) - Vocal Pocket Carve" {eq_lib} 0 "" {REAEQ_VST_ID} ""',
+            *[f"        {ln}" for ln in REAEQ_STATE_B64],
             "      >",
             "    >",
             "    <ITEM",
@@ -624,13 +675,15 @@ def build_produced_rpp(dst, plan, backing_path, video_path=None, markers=None,
             "  >",
         ]
 
-    # Track 5: Muted Lyrics Video (Cmd+Shift+V Teleprompter)
+    # Track 5: Audio-disabled Lyrics Video (Cmd+Shift+V Teleprompter)
+    # Track must remain unmuted (MUTESOLO 0) so REAPER renders video frames;
+    # audio is silenced via AUDIO 0 in <SOURCE VIDEO> and VOLPAN 0.
     if vid_path and vid_path.is_file():
         lines += [
             "  <TRACK",
             '    NAME "Lyrics Video (Press Cmd+Shift+V)"',
-            "    VOLPAN 1.000000 0 -1 -1 1",
-            "    MUTESOLO 1 0 0",
+            "    VOLPAN 0.000000 0 -1 -1 1",
+            "    MUTESOLO 0 0 0",
             "    MAINSEND 1 0",
             "    <ITEM",
             "      POSITION 0.000000",
@@ -723,8 +776,8 @@ def build_rpp(dst, tracks, sample_rate, render_to=None, arm_mic=False,
         lines += [
             "  <TRACK",
             '    NAME "Lyrics Video (Press Cmd+Shift+V)"',
-            "    VOLPAN 1.000000 0 -1 -1 1",
-            "    MUTESOLO 1 0 0",
+            "    VOLPAN 0.000000 0 -1 -1 1",
+            "    MUTESOLO 0 0 0",
             "    <ITEM",
             "      POSITION 0.000000",
             f"      LENGTH {vlen:.6f}",
