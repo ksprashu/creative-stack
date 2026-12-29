@@ -1589,5 +1589,159 @@ class StudioPresetsTest(unittest.TestCase):
         self.assertEqual(scene["sources"][1]["name"], "OBSBOT Tiny 2")
 
 
+class CreativeStackV2Test(unittest.TestCase):
+    def test_dec2026_model_chains_and_locations(self):
+        artgen_dir = str(ROOT / "skills/artgen/scripts")
+        if artgen_dir not in sys.path:
+            sys.path.insert(0, artgen_dir)
+        import genailib  # noqa: PLC0415
+        import image as art_image  # noqa: PLC0415
+        import music as art_music  # noqa: PLC0415
+        import video as art_video  # noqa: PLC0415
+        import voice as art_voice  # noqa: PLC0415
+
+        # Nano Banana 3 image chain & config
+        self.assertEqual(art_image.MODEL_SEQUENCE[0], "gemini-nano-banana-3")
+        self.assertEqual(art_image.DEFAULT_VERIFIER, "gemini-helium")
+        self.assertEqual(art_image.chain("gemini-nano-banana-3", False, nb3_only=True),
+                         ["gemini-nano-banana-3"])
+        cfg = art_image.build_image_config_kwargs("9:16", "4K", transparent=True, task="SVG_LAYERING")
+        self.assertEqual(cfg, {"aspect_ratio": "9:16", "image_size": "4K",
+                               "background": "transparent", "task": "SVG_LAYERING"})
+
+        # Omni 1.2 + Veo 3.1 GA
+        self.assertEqual(art_video.OMNI_SEQUENCE[0], "gemini-omni-1.2-flash")
+        self.assertTrue(all("veo-3.0" not in m for m in art_video.VEO_SEQUENCE))
+
+        # Lyria 4 / 3.5 / 3-clip routing
+        self.assertEqual(art_music.choose_model("auto", duration_s=60), "lyria-4")
+        self.assertEqual(art_music.choose_model("auto", duration_s=60, has_image=True), "lyria-3.5")
+        self.assertEqual(art_music.choose_model("auto", duration_s=15), "lyria-3-clip-preview")
+        self.assertEqual(art_music.choose_model("auto", duration_s=20, has_ref=True), "lyria-4")
+        self.assertEqual(art_music.choose_model("lyria-002", duration_s=60), "lyria-002")
+
+        # Live 1 & Vertex locations
+        self.assertEqual(art_voice.LIVE_SEQUENCE[0], "gemini-live-1")
+        self.assertEqual(genailib.vertex_location("gemini-nano-banana-3"), "global")
+        self.assertEqual(genailib.vertex_location("gemini-4-carbon"), "global")
+        self.assertEqual(genailib.vertex_location("lyria-4"), "global")
+        self.assertEqual(genailib.vertex_location("lyria-002"), "us-central1")
+        self.assertEqual(genailib.vertex_location("veo-3.1-generate-001"), "us-central1")
+
+    def test_transcribe_gemini_word_grouping_and_whisper_json(self):
+        vid_dir = str(ROOT / "skills/vidkit/scripts")
+        if vid_dir not in sys.path:
+            sys.path.insert(0, vid_dir)
+        import transcribe  # noqa: PLC0415
+
+        words = [
+            {"word": "Hello", "start": 0.0, "end": 0.3, "speaker": "Speaker 1"},
+            {"word": "world", "start": 0.35, "end": 0.7, "speaker": "Speaker 1"},
+            {"word": "Next", "start": 2.0, "end": 2.4, "speaker": "Speaker 2"},
+        ]
+        cues = transcribe.words_to_cues(words, max_len=42, max_gap=0.8)
+        self.assertEqual(len(cues), 2)
+        self.assertEqual(cues[0][2], "[Speaker 1] Hello world")
+        self.assertEqual(cues[1][2], "[Speaker 2] Next")
+        payload = transcribe.words_to_whisper_json(words, cues)
+        self.assertEqual(payload["engine"], "gemini-transcribe-1")
+        self.assertEqual(len(payload["transcription"][0]["tokens"]), 2)
+
+    def test_roformer_karaoke_engine_and_studio_chain(self):
+        sound_dir = str(ROOT / "skills/sound/scripts")
+        if sound_dir not in sys.path:
+            sys.path.insert(0, sound_dir)
+        import karaoke  # noqa: PLC0415
+
+        with mock.patch.object(hostenv, "audio_separator_cmd", return_value=["/bin/audio-separator"]), \
+             mock.patch.object(hostenv, "demucs_cmd", return_value=["/bin/demucs"]):
+            self.assertEqual(karaoke.resolve_engine("auto"), "roformer")
+        with mock.patch.object(hostenv, "audio_separator_cmd", return_value=None), \
+             mock.patch.object(hostenv, "demucs_cmd", return_value=["/bin/demucs"]):
+            self.assertEqual(karaoke.resolve_engine("auto"), "demucs")
+        with mock.patch.object(hostenv, "audio_separator_cmd", return_value=None), \
+             mock.patch.object(hostenv, "demucs_cmd", return_value=None):
+            self.assertEqual(karaoke.resolve_engine("auto"), "center-cut")
+
+        chain = karaoke.studio_vocal_chain(bpm=100.0, reverb_amount=0.25)
+        self.assertIn("highpass=f=95", chain)
+        self.assertIn("deesser=", chain)
+        self.assertIn("aecho=0.82:0.86:42|600:", chain)
+
+    def test_hyperframes_bridge_and_render3d_scene_scaffolder(self):
+        prod_dir = str(ROOT / "skills/produce/scripts")
+        r3d_dir = str(ROOT / "skills/render3d/scripts")
+        for d in (prod_dir, r3d_dir):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+        import hf_bridge  # noqa: PLC0415
+        import scene as r3d_scene  # noqa: PLC0415
+
+        css = hf_bridge.brand_css_text(mode="dark")
+        self.assertIn("--cs-accent:", css)
+        self.assertIn("--cs-font-display:", css)
+        html_doc = hf_bridge.build_composition_html(
+            "Launch Reel", "Procedural", 1080, 1920, 30,
+            [
+                {"id": "hook", "kind": "title", "heading": "Hi", "duration": 3.0},
+                {"id": "p1", "kind": "parallax", "layers": ["assets/l1.png", "assets/l2.png"], "duration": 4.0},
+            ],
+        )
+        self.assertIn('data-width="1080"', html_doc)
+        self.assertIn('data-height="1920"', html_doc)
+        self.assertIn("window.seek", html_doc)
+        self.assertIn('data-depth="0.5"', html_doc)
+
+        self.assertEqual(r3d_scene.parse_frame_list("90, 1, 30, 30"), [1, 30, 90])
+        with tempfile.TemporaryDirectory() as tmp:
+            sc_dir = r3d_scene.scaffold_scene(Path(tmp) / "hero3d", width=1080, height=1920, frames=60)
+            for fname in ("params.json", "world.py", "assets.py", "camera.py", "compositor.py", "main.py"):
+                self.assertTrue((sc_dir / fname).is_file(), f"missing {fname}")
+
+    def test_review_studio_discovery_path_jail_and_feedback_parser(self):
+        scripts_dir = str(ROOT / "scripts")
+        prod_dir = str(ROOT / "skills/produce/scripts")
+        for d in (scripts_dir, prod_dir):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+        import feedback  # noqa: PLC0415
+        import review_studio  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "demo-reel"
+            (proj / "assets").mkdir(parents=True)
+            (proj / "draft.mp4").write_bytes(b"mp4")
+            (proj / "voice.wav").write_bytes(b"wav")
+            (proj / "assets/hero.png").write_bytes(b"png")
+            (proj / "script.md").write_text("Hello world\n", encoding="utf-8")
+
+            info = review_studio.discover_project(proj)
+            self.assertEqual(info["videos"], ["draft.mp4"])
+            self.assertEqual(info["audios"], ["voice.wav"])
+            self.assertEqual(info["images"], ["assets/hero.png"])
+            self.assertEqual(info["texts"], ["script.md"])
+            self.assertIsNone(review_studio.safe_resolve(proj, "../../etc/passwd"))
+            self.assertEqual(review_studio.safe_resolve(proj, "assets/hero.png"),
+                             (proj / "assets/hero.png").resolve())
+
+            fb_path = proj / "review_feedback.json"
+            fb_path.write_text(json.dumps({
+                "version": 1,
+                "project": "demo-reel",
+                "annotations": [
+                    {"id": "note-1", "asset": "draft.mp4", "kind": "video", "at": 4.2,
+                     "box_2d": [100, 200, 300, 800], "tag": "fix-layout",
+                     "comment": "Headline clips right edge"},
+                    {"id": "note-2", "asset": "voice.wav", "kind": "audio", "start": 1.0,
+                     "end": 3.5, "tag": "re-record-me", "comment": "I will re-record the hook"},
+                ],
+                "script_edits": [],
+            }), encoding="utf-8")
+            doc = feedback.load_feedback(fb_path)
+            summary = feedback.summarize_feedback(doc)
+            self.assertIn("[fix-layout] `draft.mp4` (@4.20s, box=[100, 200, 300, 800])", summary)
+            self.assertIn("[re-record-me] `voice.wav` (1.00s–3.50s)", summary)
+
+
 if __name__ == "__main__":
     unittest.main()

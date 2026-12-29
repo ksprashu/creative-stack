@@ -49,17 +49,15 @@ HARD_REQUIRED = {"ffmpeg", "ffprobe", "magick", "rsvg-convert", "pandoc"}
 # but never both. Demanding one exact spelling is how a perfectly healthy
 # machine gets reported as broken — it was the only hard failure on Ubuntu.
 TOOLS = {
-    "raster": ["magick|convert", "vips", "exiftool", "gifski", "oxipng",
-               "pngquant", "cwebp"],
-    "vector": ["rsvg-convert", "resvg", "potrace", "svgo", "fontforge"],
+    "raster": ["magick|convert", "vips", "exiftool", "gifski", "oxipng", "cwebp"],
+    "vector": ["rsvg-convert", "resvg", "potrace", "svgo"],
     "diagram": ["dot", "d2", "plantuml", "mmdc"],
-    "document": ["pandoc", "gs", "pdftoppm", "qpdf", "mutool", "typst", "tectonic"],
-    "slides": ["marp", "presenterm"],
-    "video": ["ffmpeg", "ffprobe", "melt", "HandBrakeCLI", "mkvmerge", "yt-dlp", "auto-editor"],
-    "capture": ["vhs", "asciinema", "agg", "silicon", "termshot", "freeze", "anot8"],
-    "audio": ["sox", "rubberband", "lame", "flac", "fluidsynth", "lilypond", "csound"],
+    "document": ["pandoc", "gs", "pdftoppm", "typst"],
+    "slides": ["marp"],
+    "video": ["ffmpeg", "ffprobe", "melt", "hyperframes", "yt-dlp"],
+    "capture": ["vhs", "freeze", "anot8"],
+    "audio": ["sox", "rubberband", "flac", "fluidsynth"],
     "speech": ["whisper-cli", "tesseract"],
-    "animation": ["manim", "latex"],
     "util": ["jq", "gh", "bat", "chafa"],
 }
 
@@ -378,12 +376,14 @@ def _probe_models(rep, project, key):
         return rep.add("models", "probe", "skip", "google-genai not installed")
 
     targets = [
-        ("gemini-3.1-flash-image", "image"),
-        ("gemini-3.8-flash", "vision"),
-        ("gemini-omni-1.1-flash-preview", "video"),
+        ("gemini-nano-banana-3", "image"),
+        ("gemini-helium", "vision"),
+        ("gemini-4-carbon", "reasoning/video"),
+        ("gemini-omni-1.2-flash", "video"),
         ("veo-3.1-generate-001", "video"),
-        ("lyria-002", "music"),
-        ("gemini-3.1-flash-tts-preview", "speech"),
+        ("lyria-4", "music"),
+        ("gemini-3.8-flash-tts", "speech"),
+        ("gemini-transcribe-1", "transcribe"),
     ]
 
     # Vertex serves these families from different places, and a model is

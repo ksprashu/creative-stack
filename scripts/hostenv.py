@@ -722,6 +722,17 @@ def demucs_cmd():
     return None
 
 
+def audio_separator_cmd():
+    """Invocation list for python-audio-separator (Mel-Band/BS-RoFormer, MIT), or None."""
+    venv_bin = REPO_ROOT / ".venv/bin/audio-separator"
+    if venv_bin.is_file() and os.access(venv_bin, os.X_OK):
+        return [str(venv_bin)]
+    found = which("audio-separator")
+    if found:
+        return [found]
+    return None
+
+
 def venv_python():
     """Repo `.venv` Python interpreter when present, else `sys.executable`."""
     candidate = REPO_ROOT / ".venv/bin/python"

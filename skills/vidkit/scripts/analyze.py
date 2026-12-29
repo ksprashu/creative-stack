@@ -56,8 +56,8 @@ from vidlib import (REPO_ROOT, die, ffmpeg, hms, parse_srt, probe,
 sys.path.insert(0, str(REPO_ROOT / "skills/artgen/scripts"))
 import genailib as G  # noqa: E402
 
-DEFAULT_MODEL = "gemini-3.8-flash"
-SEQUENCE = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash"]
+DEFAULT_MODEL = "gemini-4-carbon"
+SEQUENCE = ["gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-3.8-flash"]
 INLINE_LIMIT = 20 * 1024 * 1024
 ANALYSIS_VERSION = 1
 

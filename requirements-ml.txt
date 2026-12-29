@@ -1,7 +1,7 @@
 # Creative Stack — optional ML dependencies (~1GB). Not installed by default.
 #
 # Only `/raster segment.py --refine sam2` (box-prompted SAM 2 mask refinement)
-# and `/sound karaoke.py --engine demucs` (htdemucs neural vocal/instrumental
+# and `/sound karaoke.py --engine roformer|demucs` (neural vocal/instrumental
 # stem separation) need these. Everything else in the stack runs without torch
 # (`karaoke.py` falls back to bass-preserving stereo phase cancellation).
 # Install into the stack's venv with:
@@ -9,14 +9,15 @@
 #   uv pip install --python .venv/bin/python -r requirements-ml.txt
 #
 # Weights download on first use from Hugging Face (facebook/sam2.1-hiera-*,
-# Apache-2.0) and Meta's Demucs hub (MIT). Ultralytics/YOLO is deliberately
-# absent: it is AGPL-3.0.
+# Apache-2.0), audio-separator's SHA-256 verified RoFormer/UVR registry (MIT),
+# and Meta's Demucs hub (MIT). Ultralytics/YOLO is deliberately absent: AGPL-3.0.
 
 # Floors are security floors too: torch 2.13 clears PYSEC-2026-2286,
 # GHSA-qfhq-4f3w-5fph and GHSA-rrmf-rvhw-rf47 (and the older torch.load RCE,
 # CVE-2025-32434); transformers 5.10 clears PYSEC-2026-3929.
 torch>=2.13
 torchvision>=0.28         # Sam2ImageProcessor will not load without it; 0.28 pairs with torch 2.13
-torchaudio>=2.13          # Demucs stem separation audio I/O
+torchaudio>=2.13          # neural stem separation audio I/O
 transformers>=5.10        # Sam2Model / Sam2Processor landed in 4.56
-demucs>=4.0               # Hybrid Transformer Demucs (htdemucs) vocal/instrumental stem separation
+audio-separator>=0.48     # SOTA Mel-Band / BS-RoFormer stem separation (MIT, SHA-256 verified weights)
+demucs>=4.0               # Hybrid Transformer Demucs (htdemucs) fallback stem separation

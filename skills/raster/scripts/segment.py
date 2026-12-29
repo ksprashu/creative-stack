@@ -70,9 +70,9 @@ import genailib  # noqa: E402
 
 GREEN, DIM, RESET = "\033[32m", "\033[2m", "\033[0m"
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-helium"
 # Detection quality falls off gently down this list; all are `global` on Vertex.
-SEQUENCE = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash"]
+SEQUENCE = ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"]
 SAM2_MODELS = {
     "tiny": "facebook/sam2.1-hiera-tiny",
     "small": "facebook/sam2.1-hiera-small",
@@ -352,22 +352,50 @@ def keyed(base, mask):
     return rgb
 
 
+INPAINT_MASK_PROMPT = (
+    "Fill the masked region so it seamlessly matches its surroundings: continue "
+    "the background, textures, lines, and lighting through the mask as if "
+    "nothing had ever been there. Do not add any object or text. Preserve every "
+    "unmasked pixel unchanged.")
+
+
 def inpaint_gemini(base, mask, model, backend):
     """A Gemini image model's fill of `mask`, at `base`'s size.
 
-    The model redraws the whole frame, so only the masked region of its answer
-    is used (apply_op composites it); everything else stays the original."""
+    Nano Banana 3 (`gemini-nano-banana-3`) supports native hard binary mask
+    editing (`BASE_IMAGE` + `MASK`) that preserves unmasked pixels directly;
+    earlier models fall back to the magenta-keyed prompt + tone-match composite."""
     from PIL import Image                                # noqa: PLC0415
     import image as artgen                               # noqa: PLC0415  artgen/scripts/image.py
     _, types = genailib.load_genai()
 
-    buf = io.BytesIO()
-    keyed(base, mask).save(buf, "PNG")
-    part = types.Part.from_bytes(data=buf.getvalue(), mime_type="image/png")
+    base_buf = io.BytesIO()
+    base.convert("RGB").save(base_buf, "PNG")
+    mask_buf = io.BytesIO()
+    mask.convert("L").point(lambda v: 255 if v > 127 else 0).save(mask_buf, "PNG")
+
+    keyed_buf = io.BytesIO()
+    keyed(base, mask).save(keyed_buf, "PNG")
+    keyed_part = types.Part.from_bytes(data=keyed_buf.getvalue(), mime_type="image/png")
+
+    def _native_mask_contents():
+        meta_cls = getattr(types, "ImageMetadata", None)
+        if meta_cls is None:
+            return None
+        try:
+            base_part = types.Part.from_bytes(data=base_buf.getvalue(), mime_type="image/png")
+            mask_part = types.Part.from_bytes(data=mask_buf.getvalue(), mime_type="image/png")
+            base_part.image_metadata = meta_cls(reference_type="BASE_IMAGE")
+            mask_part.image_metadata = meta_cls(reference_type="MASK")
+            return [base_part, mask_part, INPAINT_MASK_PROMPT]
+        except Exception:  # noqa: BLE001 - fall back to keyed prompt if SDK schema differs
+            return None
 
     def call(client, name):
-        resp = client.models.generate_content(model=name,
-                                              contents=[part, INPAINT_PROMPT])
+        contents = _native_mask_contents() if name == "gemini-nano-banana-3" else None
+        if contents is None:
+            contents = [keyed_part, INPAINT_PROMPT]
+        resp = client.models.generate_content(model=name, contents=contents)
         return artgen._image_bytes(resp)
 
     chain = genailib.chain_for(model, artgen.MODEL_SEQUENCE)

@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+# Copyright 2026 Creative Stack Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Local Interactive Editorial Review Studio for video, audio, artwork, and scripts.
+
+Serves a zero-dependency web review panel bound strictly to `--project`:
+  - Video player with frame-accurate stepping (`<-` / `->`) and spatial canvas
+    annotations (boxes, arrows, pins in normalized 0-1000 coordinates)
+  - Audio waveform canvas with drag-to-select `[start_s, end_s]` time ranges
+  - Artwork & keyframe image viewer with spatial markup
+  - Inline script / `.srt` caption editor
+  - Saves `review_feedback.json` straight into `--project` for `/produce`
+
+    python3 scripts/review_studio.py --project out/my-reel --port 8765
+    python3 scripts/review_studio.py --project out/my-reel --open
+"""
+
+import argparse
+import http.server
+import json
+import mimetypes
+import os
+import re
+import socketserver
+import sys
+import urllib.parse
+import webbrowser
+from pathlib import Path
+
+REPO_ROOT = Path(os.environ.get("CREATIVE_STACK_ROOT",
+                                Path(__file__).resolve().parent.parent))
+TEMPLATE = REPO_ROOT / "templates/review/index.html"
+
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
+AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".opus"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}
+TEXT_EXTS = {".srt", ".vtt", ".md", ".txt"}
+
+
+def discover_project(project_dir):
+    """Scan `project_dir` and return categorized relative asset paths + metadata."""
+    root = Path(project_dir).resolve()
+    videos, audios, images, texts = [], [], [], []
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root).as_posix()
+        if any(part.startswith(".") for part in p.relative_to(root).parts):
+            continue
+        ext = p.suffix.lower()
+        if ext in VIDEO_EXTS:
+            videos.append(rel)
+        elif ext in AUDIO_EXTS:
+            audios.append(rel)
+        elif ext in IMAGE_EXTS:
+            images.append(rel)
+        elif ext in TEXT_EXTS:
+            texts.append(rel)
+
+    def _read_json(name):
+        f = root / name
+        if f.is_file():
+            try:
+                return json.loads(f.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                return None
+        return None
+
+    return {
+        "project": root.name,
+        "videos": videos,
+        "audios": audios,
+        "images": images,
+        "texts": texts,
+        "charter": _read_json("charter.json"),
+        "storyboard": _read_json("storyboard.json"),
+        "feedback": _read_json("review_feedback.json") or {
+            "version": 1,
+            "project": root.name,
+            "annotations": [],
+            "script_edits": [],
+        },
+    }
+
+
+def safe_resolve(root, rel_path):
+    """Resolve `rel_path` strictly inside `root`, refusing traversal/symlinks outside."""
+    root = Path(root).resolve()
+    target = (root / rel_path.lstrip("/")).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return None
+    return target
+
+
+def make_handler(project_dir):
+    root = Path(project_dir).resolve()
+
+    class ReviewHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass  # keep terminal clean
+
+        def _send_json(self, payload, status=200):
+            body = json.dumps(payload, indent=2).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _serve_file(self, path):
+            if not path or not path.is_file():
+                self.send_error(404, "File not found")
+                return
+            size = path.stat().st_size
+            ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+            rng = self.headers.get("Range")
+            if rng:
+                m = re.match(r"bytes=(\d+)-(\d*)", rng)
+                if m:
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else size - 1
+                    end = min(end, size - 1)
+                    if start <= end < size:
+                        length = end - start + 1
+                        self.send_response(206)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                        self.send_header("Content-Length", str(length))
+                        self.end_headers()
+                        with path.open("rb") as fh:
+                            fh.seek(start)
+                            remaining = length
+                            while remaining > 0:
+                                chunk = fh.read(min(65536, remaining))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                remaining -= len(chunk)
+                        return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            with path.open("rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            if path in ("/", "/index.html"):
+                if not TEMPLATE.is_file():
+                    self.send_error(500, f"Missing review template: {TEMPLATE}")
+                    return
+                body = TEMPLATE.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/api/project":
+                self._send_json(discover_project(root))
+                return
+            if path == "/api/text":
+                qs = urllib.parse.parse_qs(parsed.query)
+                rel = (qs.get("path") or [""])[0]
+                target = safe_resolve(root, rel)
+                if not target or not target.is_file():
+                    self._send_json({"error": "not found"}, status=404)
+                    return
+                self._send_json({"path": rel, "content": target.read_text(encoding="utf-8", errors="replace")})
+                return
+            if path.startswith("/media/"):
+                rel = urllib.parse.unquote(path[len("/media/"):])
+                self._serve_file(safe_resolve(root, rel))
+                return
+            self.send_error(404)
+
+        def do_POST(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != "/api/feedback":
+                self.send_error(404)
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(min(length, 5 * 1024 * 1024))
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+            payload.setdefault("version", 1)
+            payload["project"] = root.name
+            out = root / "review_feedback.json"
+            out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            self._send_json({"ok": True, "path": str(out),
+                             "count": len(payload.get("annotations") or [])})
+
+    return ReviewHandler
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--project", "-p", required=True, help="project directory to review")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--open", action="store_true", help="open browser automatically")
+    args = ap.parse_args()
+
+    project_dir = Path(args.project).expanduser().resolve()
+    if not project_dir.is_dir():
+        sys.exit(f"❌ project directory not found: {project_dir}")
+
+    info = discover_project(project_dir)
+    handler = make_handler(project_dir)
+    socketserver.TCPServer.allow_reuse_address = True
+    with socketserver.TCPServer((args.host, args.port), handler) as httpd:
+        url = f"http://{args.host}:{args.port}"
+        print("=" * 64)
+        print(f" 🎬 CREATIVE STACK — Editorial Review Studio")
+        print(f"    Project : {project_dir}")
+        print(f"    Assets  : {len(info['videos'])} video, {len(info['audios'])} audio, "
+              f"{len(info['images'])} artwork, {len(info['texts'])} text")
+        print(f"    URL     : {url}")
+        print("    Save writes review_feedback.json straight into the project.")
+        print("    Press Ctrl-C to stop.")
+        print("=" * 64, flush=True)
+        if args.open:
+            webbrowser.open(url)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\n✓ Review Studio stopped.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -13,29 +13,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Transcribe a recording locally with whisper.cpp.
+"""Transcribe a recording locally with whisper.cpp, or via Gemini Transcribe 1.
 
-Runs on-device — no audio leaves the machine, which matters when the recording
-shows an unreleased console or a customer's project ID.
+`--engine whisper` (default) runs on-device — no audio leaves the machine.
+`--engine gemini` uploads audio to `gemini-transcribe-1` (GA Dec 2026) for
+up to 8 hours of audio, word-level timestamps, 8-speaker diarization
+(`--diarize`), and up to 1,000 custom vocabulary terms (`--vocab`).
 
     python3 transcribe.py -i raw.mov -o out/talk
-        -> out/talk.srt  out/talk.vtt  out/talk.json  out/talk.txt
-
-Technical vocabulary is the usual failure mode ("Cloud Run" -> "cloud rune").
-Feed the jargon in as an initial prompt:
-
-    python3 transcribe.py -i raw.mov -o out/talk \\
+    python3 transcribe.py -i raw.mov -o out/talk --engine gemini --diarize \\
         --vocab "Cloud Run, GKE, Vertex AI, gcloud, Terraform, Pub/Sub"
-
-Whisper tidies speech: by default it leaves "um" and "uh" out of the text.
---fillers primes it to write them down, so autocut.py --fillers can cut them:
-
-    python3 transcribe.py -i raw.mov -o out/talk --fillers
-    python3 autocut.py -i raw.mov -o out/cut.json --fillers out/talk.json
 """
 
 import argparse
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -45,16 +37,13 @@ from pathlib import Path
 
 # vidlib first: importing it is what puts scripts/ on sys.path, so hostenv
 # above it fails whenever this runs standalone rather than from a harness.
-from vidlib import (CACHE, clamp_cues, die, ffmpeg, hms, need, parse_srt, probe,
-                    run, write_srt, write_vtt)
+from vidlib import (CACHE, REPO_ROOT, clamp_cues, die, ffmpeg, hms, need,
+                    parse_srt, probe, run, write_srt, write_vtt)
 import hostenv  # noqa: E402
 
-# whisper.cpp GGML weights. Bigger is slower but markedly better on accented
-# speech and technical terms; small.en is the sweet spot for published captions.
 MODEL_REPO = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
-# An initial prompt written the way people talk. Whisper copies the style of
-# its prompt, so it transcribes the fillers instead of smoothing them away.
 FILLER_PROMPT = "Um, so, uh, I was, like, hmm, going to, er, show this. Uh-huh."
+GEMINI_TRANSCRIBE_MODEL = "gemini-transcribe-1"
 
 MODELS = {
     "tiny.en": 78,
@@ -86,7 +75,6 @@ def fetch_model(name):
     except (urllib.error.URLError, TimeoutError) as exc:
         partial.unlink(missing_ok=True)
         die(f"could not download {url}: {exc}")
-    # Rename only on success so an interrupted download never looks complete.
     partial.rename(target)
     return target
 
@@ -97,12 +85,153 @@ def extract_audio(source, wav_path):
             "-c:a", "pcm_s16le", "-y", str(wav_path)])
 
 
+def words_to_cues(words, max_len=42, max_gap=0.8):
+    """Group word-level `(start, end, word, speaker)` items into caption cues."""
+    cues = []
+    buf = []
+    for item in words:
+        w = str(item.get("word") or item.get("text") or "").strip()
+        if not w:
+            continue
+        start = float(item.get("start", 0.0))
+        end = float(item.get("end", start + 0.1))
+        spk = item.get("speaker")
+        if buf:
+            cur_text = " ".join(x["word"] for x in buf)
+            gap = start - buf[-1]["end"]
+            spk_change = spk is not None and spk != buf[-1].get("speaker")
+            if spk_change or gap > max_gap or (max_len and len(cur_text) + 1 + len(w) > max_len):
+                prefix = f"[{buf[0]['speaker']}] " if buf[0].get("speaker") else ""
+                cues.append((buf[0]["start"], buf[-1]["end"],
+                             prefix + " ".join(x["word"] for x in buf)))
+                buf = []
+        buf.append({"start": start, "end": end, "word": w, "speaker": spk})
+    if buf:
+        prefix = f"[{buf[0]['speaker']}] " if buf[0].get("speaker") else ""
+        cues.append((buf[0]["start"], buf[-1]["end"],
+                     prefix + " ".join(x["word"] for x in buf)))
+    return cues
+
+
+def words_to_whisper_json(words, cues):
+    """Emit a whisper.cpp `-ojf` compatible JSON payload so captions.py --words works."""
+    transcription = []
+    for start, end, text in cues:
+        seg_words = [
+            w for w in words
+            if float(w.get("start", 0.0)) >= start - 0.02
+            and float(w.get("end", 0.0)) <= end + 0.02
+        ]
+        tokens = [
+            {
+                "text": " " + str(w.get("word") or w.get("text") or "").strip(),
+                "offsets": {
+                    "from": int(round(float(w.get("start", start)) * 1000)),
+                    "to": int(round(float(w.get("end", end)) * 1000)),
+                },
+            }
+            for w in seg_words
+        ]
+        transcription.append({
+            "offsets": {"from": int(round(start * 1000)), "to": int(round(end * 1000))},
+            "text": text,
+            "tokens": tokens,
+        })
+    return {"engine": GEMINI_TRANSCRIBE_MODEL, "words": words, "transcription": transcription}
+
+
+def transcribe_gemini(wav_path, duration_s, args, out_prefix):
+    """Transcribe via Gemini Transcribe 1 (`gemini-transcribe-1`) with word timings."""
+    sys.path.insert(0, str(REPO_ROOT / "skills/artgen/scripts"))
+    import genailib as G  # noqa: PLC0415
+    _, types = G.load_genai()
+
+    vocab_terms = [t.strip() for t in re.split(r"[,;\n]+", args.vocab or "") if t.strip()][:1000]
+    audio_bytes = wav_path.read_bytes()
+    prompt = (
+        "Transcribe this audio accurately with word-level timestamps in seconds. "
+        + ("Include speaker labels (Speaker 1, Speaker 2, ...) for speaker changes. "
+           if args.diarize else "")
+        + ("Preserve filler words (um, uh, erm, er, ah, hmm) verbatim. "
+           if args.fillers else "")
+        + (f"Custom vocabulary: {', '.join(vocab_terms)}. " if vocab_terms else "")
+        + 'Return strict JSON: {"words": [{"word": "...", "start": 0.12, "end": 0.45'
+        + (', "speaker": "Speaker 1"' if args.diarize else "")
+        + "}]}."
+    )
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "words": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "word": {"type": "string"},
+                        "start": {"type": "number"},
+                        "end": {"type": "number"},
+                        "speaker": {"type": "string"},
+                    },
+                    "required": ["word", "start", "end"],
+                },
+            }
+        },
+        "required": ["words"],
+    }
+
+    def call(client, model):
+        part = types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav")
+        cfg_kwargs = {
+            "response_mime_type": "application/json",
+            "response_schema": schema,
+        }
+        atc = getattr(types, "AudioTranscriptionConfig", None)
+        if atc is not None and model == GEMINI_TRANSCRIBE_MODEL:
+            try:
+                cfg_kwargs["audio_transcription_config"] = atc(
+                    word_level_timestamps=True,
+                    speaker_diarization=bool(args.diarize),
+                    **({"custom_vocabulary": vocab_terms} if vocab_terms else {}),
+                )
+            except TypeError:
+                pass
+        resp = client.models.generate_content(
+            model=model,
+            contents=[part, prompt],
+            config=types.GenerateContentConfig(**cfg_kwargs),
+        )
+        text = (resp.text or "").strip()
+        if not text:
+            return None
+        return json.loads(text)
+
+    chain = [GEMINI_TRANSCRIBE_MODEL, "gemini-helium", "gemini-3.8-flash"]
+    data, used, backend = G.attempt(chain, call, prefer=args.backend)
+    words = data.get("words") or []
+    cues = clamp_cues(words_to_cues(words, max_len=args.max_len or 42), duration_s)
+    if not cues:
+        die(f"{used} returned no transcript words.")
+    srt = out_prefix.with_suffix(".srt")
+    write_srt(srt, cues)
+    write_vtt(out_prefix.with_suffix(".vtt"), cues)
+    out_prefix.with_suffix(".txt").write_text(
+        "\n".join(text for _, _, text in cues) + "\n", encoding="utf-8")
+    out_prefix.with_suffix(".json").write_text(
+        json.dumps(words_to_whisper_json(words, cues), indent=2) + "\n",
+        encoding="utf-8")
+    print(f"  transcribed via {backend}/{used}")
+    return cues
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--input", "-i", required=True, help="video or audio file")
     ap.add_argument("--output", "-o", required=True,
                     help="output prefix, without extension")
+    ap.add_argument("--engine", default="whisper", choices=["whisper", "gemini"],
+                    help="whisper (local/private default) or gemini (gemini-transcribe-1)")
     ap.add_argument("--model", default="small.en", choices=sorted(MODELS))
     ap.add_argument("--language", "-l", default="en",
                     help="spoken language, or 'auto'")
@@ -115,14 +244,16 @@ def main():
                     help="keep um/uh in the transcript, for autocut.py --fillers")
     ap.add_argument("--vad", action="store_true",
                     help="voice-activity gate; drops hallucinated text in silence")
+    ap.add_argument("--diarize", action="store_true",
+                    help="with --engine gemini: label up to 8 speakers")
+    ap.add_argument("--backend", default="auto", choices=["auto", "vertex", "aistudio"],
+                    help="with --engine gemini: API backend preference")
     args = ap.parse_args()
 
     source = Path(args.input)
     if not source.exists():
         die(f"input not found: {source}")
 
-    whisper = need("whisper-cli", hostenv.whisper_hint())
-    model = fetch_model(args.model)
     meta = probe(source)
     if not meta["has_audio"]:
         die(f"{source} has no audio track — nothing to transcribe.")
@@ -135,41 +266,41 @@ def main():
         print(f"🎧 extracting audio  ({hms(meta['duration'])})")
         extract_audio(source, wav)
 
-        cmd = [whisper, "-m", str(model), "-f", str(wav),
-               "-of", str(out_prefix), "-l", args.language,
-               "-t", str(args.threads),
-               # -ojf, not -oj: the full JSON adds per-token timings, which
-               # captions.py --style karaoke|highlight needs to land each word
-               # exactly. It is a superset, so every -oj reader still works.
-               "-osrt", "-ovtt", "-otxt", "-ojf",
-               "-sow",          # split captions on word boundaries, not tokens
-               "-np"]           # suppress the ggml backend banner
-        if args.max_len:
-            cmd += ["-ml", str(args.max_len)]
-        if args.fillers:
-            # Token timings good enough to find an "um" need DTW, and
-            # whisper.cpp only computes it with flash attention off.
-            cmd += ["-nfa", "--dtw", args.model.replace("-v3-turbo", ".v3.turbo")]
-        prompt = " ".join(p for p in (FILLER_PROMPT if args.fillers else "",
-                                      args.vocab) if p)
-        if prompt:
-            cmd += ["--prompt", prompt]
-        if args.vad:
-            cmd += ["--vad"]
+        if args.engine == "gemini":
+            print(f"📝 transcribing with {GEMINI_TRANSCRIBE_MODEL} …")
+            cues = transcribe_gemini(wav, meta["duration"], args, out_prefix)
+        else:
+            whisper = need("whisper-cli", hostenv.whisper_hint())
+            model = fetch_model(args.model)
+            cmd = [whisper, "-m", str(model), "-f", str(wav),
+                   "-of", str(out_prefix), "-l", args.language,
+                   "-t", str(args.threads),
+                   "-osrt", "-ovtt", "-otxt", "-ojf",
+                   "-sow", "-np"]
+            if args.max_len:
+                cmd += ["-ml", str(args.max_len)]
+            if args.fillers:
+                cmd += ["-nfa", "--dtw", args.model.replace("-v3-turbo", ".v3.turbo")]
+            prompt = " ".join(p for p in (FILLER_PROMPT if args.fillers else "",
+                                          args.vocab) if p)
+            if prompt:
+                cmd += ["--prompt", prompt]
+            if args.vad:
+                cmd += ["--vad"]
 
-        print(f"📝 transcribing with {args.model} …")
-        run(cmd, capture=True)
+            print(f"📝 transcribing with {args.model} …")
+            run(cmd, capture=True)
+
+            srt = out_prefix.with_suffix(".srt")
+            if not srt.exists():
+                die("whisper produced no .srt — check the audio track.")
+            cues = clamp_cues(parse_srt(srt), meta["duration"])
+            if not cues:
+                die("every cue was empty or out of range — try a larger --model.")
+            write_srt(srt, cues)
+            write_vtt(out_prefix.with_suffix(".vtt"), cues)
 
     srt = out_prefix.with_suffix(".srt")
-    if not srt.exists():
-        die("whisper produced no .srt — check the audio track.")
-
-    cues = clamp_cues(parse_srt(srt), meta["duration"])
-    if not cues:
-        die("every cue was empty or out of range — try a larger --model.")
-    write_srt(srt, cues)
-    write_vtt(out_prefix.with_suffix(".vtt"), cues)
-
     words = len(out_prefix.with_suffix(".txt").read_text().split()) \
         if out_prefix.with_suffix(".txt").exists() else 0
 

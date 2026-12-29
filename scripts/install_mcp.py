@@ -70,23 +70,11 @@ def info(m):
     print(f"    {DIM}{m}{RESET}")
 
 
-# Pinned 2026-09-18. Re-pin deliberately after reviewing the diff.
+# Pinned 2026-12-28. Re-pin deliberately after reviewing the diff.
+# Third-party GUI MCP servers (mcp-for-blender, gimp-mcp) were pruned: headless
+# modular Blender Python (`render3d/scene.py`) and `/raster` + Nano Banana 3
+# native mask editing replace both with reproducible, zero-GUI workflows.
 SERVERS = {
-    "blender": {
-        "kind": "uvx",
-        "package": "mcp-for-blender==2.0.0",
-        "repo": "ahujasid/mcp-for-blender",
-        "stars": "28.9k",
-        "needs": "Blender open with the 'MCP for Blender' addon enabled",
-    },
-    "gimp": {
-        "kind": "git",
-        "repo": "maorcc/gimp-mcp",
-        "sha": "09bfb2d3e5ca",
-        "entry": "gimp_mcp_server.py",
-        "stars": "219",
-        "needs": "GIMP open with the gimp-mcp plug-in installed",
-    },
     # First-party (same author as this stack). An exact version, never
     # @latest: npx would otherwise fetch whatever was published last on every
     # cold start. Nothing to open first, so it is useful in any repo — see the
