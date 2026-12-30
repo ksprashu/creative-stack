@@ -30,6 +30,9 @@ four. The poll loop prints elapsed time so a stall is visibly a stall.
 import argparse
 import base64
 import contextlib
+import json
+import re
+import shlex
 import subprocess
 import sys
 import time
@@ -149,7 +152,62 @@ def strip_audio(path):
     silent.replace(path)
 
 
-def generate(args, prompt):
+def resume_hint(job, target):
+    return shlex.join(["python3", sys.argv[0], "--resume", str(job), "-o", str(target)])
+
+
+def collect_veo(client, operation, timeout, job, target, *, resume=False):
+    """Never let a poll or download failure enter the model fallback chain."""
+    started = time.monotonic()
+    hint = resume_hint(job, target)
+    try:
+        if resume:
+            operation = client.operations.get(operation)
+        while not operation.done:
+            remaining = timeout - (time.monotonic() - started)
+            if remaining <= 0:
+                G.die(f"Veo still running after {timeout}s. Resume with: {hint}")
+            time.sleep(min(POLL_SECONDS, remaining))
+            operation = client.operations.get(operation)
+            print(f"    {G.DIM}{time.monotonic() - started:.0f}s…{G.RESET}",
+                  end="\r", flush=True)
+
+        response = operation.response
+        if getattr(operation, "error", None):
+            G.die(f"Veo reported a failed operation. Check {job} before starting over.")
+        clips = getattr(response, "generated_videos", None) or []
+        if not clips:
+            reasons = getattr(response, "rai_media_filtered_reasons", None)
+            G.die(f"Veo returned no clips ({reasons or 'no reason given'}). Job: {job}")
+        video = clips[0].video
+        data = video.video_bytes
+        if not data and not client.vertexai and video.uri:
+            data = client.files.download(file=video)
+        if not data:
+            G.die(f"No video bytes returned. Resume with: {hint}")
+        return data
+    except Exception as exc:
+        G.die(f"Veo retrieval failed ({type(exc).__name__}). Resume with: {hint}")
+
+
+def resume_veo(job, target, timeout):
+    try:
+        saved = json.loads(job.read_text(encoding="utf-8"))
+        backend, model, name = saved["backend"], saved["model"], saved["operation"]
+        if (backend not in ("vertex", "aistudio") or not isinstance(model, str)
+                or not model or not re.fullmatch(r"(?:[\w.-]+/)*operations/[\w-]+", name)
+                or ".." in name.split("/") or "." in name.split("/")):
+            raise ValueError
+    except (OSError, KeyError, ValueError, TypeError):
+        G.die(f"Invalid Veo job: {job}")
+    _, types = G.load_genai()
+    client = G.backends(backend)[0].client(model)
+    operation = types.GenerateVideosOperation(name=name)
+    data = collect_veo(client, operation, timeout, job, target, resume=True)
+    return data, model, backend
+
+
+def generate(args, prompt, job, target):
     """One clip: Omni in a single call, or a Veo operation polled to completion."""
     _, types = G.load_genai()
 
@@ -181,35 +239,14 @@ def generate(args, prompt):
             source=types.GenerateVideosSource(prompt=prompt,
                                               image=source_image),
             config=config)
-        started = time.time()
-        # `done` is None while running, not False — `not op.done` is correct
-        # and `op.done is False` is not.
-        while not operation.done:
-            if time.time() - started > args.timeout:
-                G.warn(f"{model} still running after {args.timeout}s — giving up")
-                return None
-            time.sleep(POLL_SECONDS)
-            operation = client.operations.get(operation)
-            print(f"    {G.DIM}{time.time() - started:.0f}s…{G.RESET}",
-                  end="\r", flush=True)
-        print(" " * 24, end="\r")
-
-        response = operation.response
-        if response is None:
-            G.warn(f"{model}: {getattr(operation, 'error', 'no response')}")
-            return None
-        clips = getattr(response, "generated_videos", None) or []
-        if not clips:
-            # Veo reports its own safety filtering here rather than raising,
-            # and the count is the only clue that a clean-looking empty result
-            # was a refusal and not a glitch.
-            filtered = getattr(response, "rai_media_filtered_count", 0)
-            reasons = getattr(response, "rai_media_filtered_reasons", None)
-            if filtered:
-                G.warn(f"{model} filtered {filtered} clip(s): "
-                       f"{reasons or 'no reason given'}")
-            return None
-        return clips[0].video.video_bytes
+        try:
+            saved = {"backend": "vertex" if client.vertexai else "aistudio",
+                     "model": model, "operation": operation.name}
+            with job.open("x", encoding="utf-8") as stream:
+                json.dump(saved, stream)
+        except Exception:
+            G.die(f"Could not save {job}. Do not resubmit. Veo operation: {operation.name}")
+        return collect_veo(client, operation, args.timeout, job, target)
 
     return G.attempt(models(args), call, prefer=args.backend, retries=0)
 
@@ -229,7 +266,9 @@ def models(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--prompt", "-p", required=True)
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--prompt", "-p")
+    mode.add_argument("--resume", metavar="JOB", help="retrieve an existing Veo job without generating")
     ap.add_argument("--output", "-o", required=True, help="MP4 to write")
     ap.add_argument("--image", "-i",
                     help="a still to animate — the exact first frame on Veo, "
@@ -253,7 +292,7 @@ def main():
                          "is not enabled on the project")
     ap.add_argument("--model", help="pin the primary model")
     ap.add_argument("--timeout", type=int, default=600,
-                    help="seconds to wait for one clip before moving on")
+                    help="seconds to wait for one clip")
     ap.add_argument("--backend", default="auto",
                     choices=["auto", "vertex", "aistudio"])
     ap.add_argument("--brand", help="brand profile, e.g. google")
@@ -261,31 +300,49 @@ def main():
     ap.add_argument("--style", help="extra style note folded into the prompt")
     args = ap.parse_args()
 
-    if args.image and not Path(args.image).is_file():
-        G.die(f"no such image: {args.image}")
-    # Fail on a missing credential before announcing a job that will take
-    # minutes, not after the first poll comes back empty.
-    G.backends(args.backend)
-
-    prompt = G.apply_brand(args.prompt, args.brand, args.scheme, args.style)
     out = G.prepare(args.output)
     if out.suffix.lower() != ".mp4":
         out = out.with_suffix(".mp4")
+
+    if args.resume:
+        if args.count != 1 or args.backend != "auto":
+            ap.error("--resume uses one job and its saved backend")
+        job = Path(args.resume).expanduser()
+        if job != Path(str(out) + ".job.json"):
+            ap.error("--resume needs the job file belonging to --output")
+        data, model, backend = resume_veo(job, out, args.timeout)
+        out.write_bytes(data)
+        G.provenance(out, "[resumed operation, prompt not stored]", model, backend)
+        G.report(out, f"{backend}/{model}")
+        job.unlink()
+        return 0
+
+    targets = [out if args.count == 1 else out.with_name(f"{out.stem}-{i + 1}{out.suffix}")
+               for i in range(args.count)]
+    for target in targets:
+        job = Path(str(target) + ".job.json")
+        if job.exists():
+            G.die(f"Unfinished Veo job. Resume with: {resume_hint(job, target)}")
+    if args.image and not Path(args.image).is_file():
+        G.die(f"no such image: {args.image}")
+    G.backends(args.backend)
+    prompt = G.apply_brand(args.prompt, args.brand, args.scheme, args.style)
 
     print(f"◈ {args.count} clip(s) → {out.name}  "
           f"{G.DIM}({args.ar}, {args.resolution}, {args.duration}s"
           f"{', from ' + Path(args.image).name if args.image else ''})"
           f"{G.RESET}")
 
-    for index in range(args.count):
-        target = (out if args.count == 1
-                  else out.with_name(f"{out.stem}-{index + 1}{out.suffix}"))
-        data, model, backend = generate(args, prompt)
+    for target in targets:
+        job = Path(str(target) + ".job.json")
+        data, model, backend = generate(args, prompt, job, target)
         target.write_bytes(data)
         if args.no_audio and model.startswith("gemini-omni"):
             strip_audio(target)
         G.provenance(target, prompt, model, backend)
         G.report(target, f"{backend}/{model}")
+        if not model.startswith("gemini-omni"):
+            job.unlink()
     return 0
 
 
