@@ -63,6 +63,13 @@ Neither is required to be present — whichever is configured is the one that ge
    reference it may reinterpret. `--no-audio` when `/sound` is going to score it anyway; on
    Omni the track is stripped afterwards, because the model always scores its clips.
 
+   Once Veo accepts a job, a timeout leaves an operation receipt beside the output.
+   With the same project or account, run
+   `python3 scripts/video.py --resume out/sting.mp4.job.json -o out/sting.mp4`.
+   This only checks and downloads that operation. The receipt omits the prompt and
+   credentials. Keep it private and remove it manually only after confirming a terminal
+   failure. A successful save removes it automatically.
+
 4. **Music, when a generated MIDI bed is not enough:**
 
    ```bash

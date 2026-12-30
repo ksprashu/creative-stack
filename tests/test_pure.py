@@ -51,6 +51,7 @@ import segment  # noqa: E402
 import session  # noqa: E402
 import sync_skills  # noqa: E402
 import timeline  # noqa: E402
+import video  # noqa: E402
 import vidscan  # noqa: E402
 import voice  # noqa: E402
 
@@ -244,6 +245,98 @@ class CaptionsTest(unittest.TestCase):
     def test_wrap_words_matches_greedy_fill(self):
         words = [(0, 0, w) for w in "the quick brown fox jumps".split()]
         self.assertEqual(captions.wrap_words(words, 10), {2, 4})
+
+
+class VeoResumeTest(unittest.TestCase):
+    model = "veo-3.1-generate-001"
+    name = f"models/{model}/operations/abc"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = Path(temp.name) / "my clip.mp4"
+        self.job = Path(str(self.out) + ".job.json")
+        self.client = mock.Mock(vertexai=False)
+        self.create = self.client.models.generate_videos
+        self.create.return_value = Args(done=None, name=self.name)
+        self.poll = self.client.operations.get
+        self.route = mock.Mock()
+        self.route.name = "aistudio"
+        self.route.client.return_value = self.client
+        self.routes = mock.Mock(return_value=[self.route])
+
+    def run_cli(self, *flags):
+        types = mock.Mock(GenerateVideosOperation=Args)
+        with mock.patch.object(sys, "argv", ["video.py", "-o", str(self.out), *flags]), \
+                mock.patch.object(video.G, "backends", self.routes), \
+                mock.patch.object(video.G, "load_genai", return_value=(None, types)), \
+                mock.patch.object(video, "POLL_SECONDS", 0), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            try:
+                return video.main()
+            finally:
+                self.errors = errors.getvalue()
+
+    def test_timeout_then_resume_never_submits_twice(self):
+        with self.assertRaises(SystemExit):
+            self.run_cli("-p", "private prompt", "--veo", "--timeout", "0")
+        self.create.assert_called_once()
+        self.assertIn("--resume", self.errors)
+        self.assertNotIn("private prompt", self.job.read_text())
+        with self.assertRaises(SystemExit):
+            self.run_cli("-p", "again", "--veo")
+        clip = Args(video=Args(video_bytes=None, uri="files/clip"))
+        self.poll.return_value = Args(done=True, error=None, response=Args(generated_videos=[clip]))
+        self.client.files.download.return_value = b"clip"
+        self.assertEqual(self.run_cli("--resume", str(self.job)), 0)
+        self.assertEqual(self.poll.call_args.args[0].name, self.name)
+        self.routes.assert_called_with("aistudio")
+        self.create.assert_called_once()
+        self.assertEqual(self.out.read_bytes(), b"clip")
+        self.assertFalse(self.job.exists())
+
+    def test_poll_failure_keeps_receipt_without_fallback(self):
+        self.poll.side_effect = TimeoutError("unavailable")
+        with self.assertRaises(SystemExit):
+            self.run_cli("-p", "test", "--veo")
+        self.create.assert_called_once()
+        self.assertEqual(json.loads(self.job.read_text())["operation"], self.name)
+        self.assertFalse(self.out.exists())
+
+    def test_vertex_download_preserves_the_original_backend(self):
+        self.client.vertexai = True
+        self.route.name = "vertex"
+        name = f"projects/demo/locations/us-central1/publishers/google/{self.name}"
+        self.create.return_value = Args(done=None, name=name)
+        with self.assertRaises(SystemExit):
+            self.run_cli("-p", "test", "--veo", "--timeout", "0")
+        clip = Args(video=Args(video_bytes=b"inline"))
+        self.poll.return_value = Args(done=True, error=None, response=Args(generated_videos=[clip]))
+        self.run_cli("--resume", str(self.job))
+        self.routes.assert_called_with("vertex")
+        self.client.files.download.assert_not_called()
+        self.assertEqual(self.out.read_bytes(), b"inline")
+        self.create.assert_called_once()
+
+    def test_failed_download_keeps_batch_job_and_blocks_replay(self):
+        clip = Args(video=Args(video_bytes=None, uri="files/clip"))
+        done = Args(done=True, error=None, name=self.name, response=Args(generated_videos=[clip]))
+        self.create.return_value = done
+        self.client.files.download.side_effect = [b"first", TimeoutError()]
+        for _ in range(2):
+            with self.assertRaises(SystemExit):
+                self.run_cli("-p", "test", "--veo", "--count", "2")
+        self.assertEqual(self.create.call_count, 2)
+        self.assertEqual(self.out.with_name("my clip-1.mp4").read_bytes(), b"first")
+        self.assertTrue(self.out.with_name("my clip-2.mp4.job.json").exists())
+
+    def test_bad_receipt_does_not_contact_a_backend(self):
+        self.job.write_text('{"backend": "auto", "operation": "invalid"}')
+        with self.assertRaises(SystemExit):
+            self.run_cli("--resume", str(self.job))
+        self.routes.assert_not_called()
+        self.create.assert_not_called()
 
 
 class VoiceTest(unittest.TestCase):
