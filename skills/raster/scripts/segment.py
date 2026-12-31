@@ -369,8 +369,6 @@ def inpaint_gemini(base, mask, model, backend):
     import image as artgen                               # noqa: PLC0415  artgen/scripts/image.py
     _, types = genailib.load_genai()
 
-    base_buf = io.BytesIO()
-    base.convert("RGB").save(base_buf, "PNG")
     mask_buf = io.BytesIO()
     mask.convert("L").point(lambda v: 255 if v > 127 else 0).save(mask_buf, "PNG")
 
@@ -383,7 +381,9 @@ def inpaint_gemini(base, mask, model, backend):
         if meta_cls is None:
             return None
         try:
-            base_part = types.Part.from_bytes(data=base_buf.getvalue(), mime_type="image/png")
+            # The base image is the keyed copy, so the masked pixels are wiped
+            # before upload even on the native-mask route (privacy promise).
+            base_part = types.Part.from_bytes(data=keyed_buf.getvalue(), mime_type="image/png")
             mask_part = types.Part.from_bytes(data=mask_buf.getvalue(), mime_type="image/png")
             base_part.image_metadata = meta_cls(reference_type="BASE_IMAGE")
             mask_part.image_metadata = meta_cls(reference_type="MASK")

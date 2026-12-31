@@ -252,6 +252,7 @@ def build_composition_html(title, subtitle, width, height, fps, scenes,
       duration: parseFloat(el.dataset.duration || "4"),
     }}));
     window.seek = async function (t) {{
+      const pending = [];
       for (const s of window.__csScenes) {{
         const local = t - s.start;
         const active = local >= 0 && local < s.duration;
@@ -276,9 +277,20 @@ def build_composition_html(title, subtitle, width, height, fps, scenes,
         }}
         const vid = s.el.querySelector("video");
         if (vid && active && Number.isFinite(vid.duration) && vid.duration > 0) {{
-          vid.currentTime = Math.min(vid.duration - 0.04, Math.max(0, local));
+          const want = Math.min(vid.duration - 0.04, Math.max(0, local));
+          if (Math.abs(vid.currentTime - want) > 1e-3) {{
+            // Media seeking is asynchronous: wait for the decoded frame so a
+            // frame-by-frame capture doesn't screenshot the previous one.
+            pending.push(new Promise((resolve) => {{
+              const done = () => {{ vid.removeEventListener("seeked", done); resolve(); }};
+              vid.addEventListener("seeked", done);
+              setTimeout(done, 2000);
+            }}));
+            vid.currentTime = want;
+          }}
         }}
       }}
+      await Promise.all(pending);
     }};
     window.__hfSeek = window.seek;
     window.seek(0);
@@ -349,7 +361,9 @@ def cmd_init(args):
         src_path = Path(media).expanduser().resolve()
         if not src_path.is_file():
             die(f"media file not found: {src_path}")
-        dest = assets_dir / src_path.name
+        # Prefix with the shot number so same-named clips from different
+        # folders don't overwrite each other in assets/.
+        dest = assets_dir / f"{idx:02d}-{src_path.name}"
         if dest != src_path:
             shutil.copy2(src_path, dest)
         kind = media_kind(dest)
@@ -377,7 +391,7 @@ def cmd_init(args):
             src_path = Path(path_arg).expanduser().resolve()
             if not src_path.is_file():
                 die(f"{role} file not found: {src_path}")
-            dest = assets_dir / src_path.name
+            dest = assets_dir / f"{role}-{src_path.name}"
             if dest != src_path:
                 shutil.copy2(src_path, dest)
             audio_tracks.append({"role": role, "src": f"assets/{dest.name}",

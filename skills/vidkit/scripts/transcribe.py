@@ -31,6 +31,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -85,6 +86,9 @@ def extract_audio(source, wav_path):
             "-c:a", "pcm_s16le", "-y", str(wav_path)])
 
 
+INLINE_LIMIT = 18 * 1024 * 1024
+
+
 def words_to_cues(words, max_len=42, max_gap=0.8):
     """Group word-level `(start, end, word, speaker)` items into caption cues."""
     cues = []
@@ -130,6 +134,9 @@ def words_to_whisper_json(words, cues):
                     "from": int(round(float(w.get("start", start)) * 1000)),
                     "to": int(round(float(w.get("end", end)) * 1000)),
                 },
+                # autocut.py --fillers reads word timings from t_dtw (centiseconds,
+                # the end of the word); Gemini's own word end serves the same role.
+                "t_dtw": int(round(float(w.get("end", end)) * 100)),
             }
             for w in seg_words
         ]
@@ -148,7 +155,28 @@ def transcribe_gemini(wav_path, duration_s, args, out_prefix):
     _, types = G.load_genai()
 
     vocab_terms = [t.strip() for t in re.split(r"[,;\n]+", args.vocab or "") if t.strip()][:1000]
-    audio_bytes = wav_path.read_bytes()
+    # Inline requests are capped near 20MB (about 10 minutes of 16kHz WAV), so
+    # longer audio goes through the Files API on AI Studio and is deleted after.
+    inline = wav_path.stat().st_size <= INLINE_LIMIT
+    audio_bytes = wav_path.read_bytes() if inline else None
+    uploads = {}
+
+    def audio_part(client):
+        if inline:
+            return types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav")
+        if client.vertexai:
+            die(f"{wav_path.name} is over the {INLINE_LIMIT // 2**20}MB inline limit and "
+                "Vertex has no Files API; use --backend aistudio or the whisper engine.")
+        if id(client) not in uploads:
+            uploaded = client.files.upload(file=str(wav_path))
+            uploads[id(client)] = (client, uploaded)
+            while uploaded.state and uploaded.state.name == "PROCESSING":
+                time.sleep(3)
+                uploaded = client.files.get(name=uploaded.name)
+                uploads[id(client)] = (client, uploaded)
+            if uploaded.state and uploaded.state.name == "FAILED":
+                die(f"Files API could not process {wav_path.name}")
+        return uploads[id(client)][1]
     prompt = (
         "Transcribe this audio accurately with word-level timestamps in seconds. "
         + ("Include speaker labels (Speaker 1, Speaker 2, ...) for speaker changes. "
@@ -182,7 +210,7 @@ def transcribe_gemini(wav_path, duration_s, args, out_prefix):
     }
 
     def call(client, model):
-        part = types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav")
+        part = audio_part(client)
         cfg_kwargs = {
             "response_mime_type": "application/json",
             "response_schema": schema,
@@ -208,7 +236,14 @@ def transcribe_gemini(wav_path, duration_s, args, out_prefix):
         return json.loads(text)
 
     chain = [GEMINI_TRANSCRIBE_MODEL, "gemini-helium", "gemini-3.8-flash"]
-    data, used, backend = G.attempt(chain, call, prefer=args.backend)
+    try:
+        data, used, backend = G.attempt(chain, call, prefer=args.backend)
+    finally:
+        for client, uploaded in uploads.values():
+            try:
+                client.files.delete(name=uploaded.name)
+            except Exception:  # noqa: BLE001 - best effort; files expire anyway
+                pass
     words = data.get("words") or []
     cues = clamp_cues(words_to_cues(words, max_len=args.max_len or 42), duration_s)
     if not cues:

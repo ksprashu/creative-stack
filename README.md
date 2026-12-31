@@ -214,13 +214,13 @@ for generation, free software everywhere else.
     or `@latest`. These servers execute code with your filesystem access — a published advisory
     documents command injection in a popular ImageMagick MCP server. All are registered at
     project scope and stay **pending** until approved; enable one per session with
-    `claude mcp enable blender`.
+    `claude mcp enable anot8`.
 *   **`/shot` redacts before it publishes.** Screenshots of a terminal or a cloud console are the
     most common way a token gets into a blog post. `scan.py` finds keys, labelled values,
     emails and project ids by OCR and writes the blurs; `scan.py --check` gates the final image.
     `/vidkit vidscan.py` does the same for recordings, blurring each hit for as long as it shows.
 
-*   **Privacy: what leaves the machine.** Editing, OCR, transcription, background removal,
+*   **Privacy: what leaves the machine.** Editing, OCR, transcription (by default), background removal,
     captions and rendering run locally. A few commands send data to Google's Gemini / Vertex AI
     APIs, and they do so only when you run them, using your own credentials and project:
 
@@ -233,6 +233,7 @@ for generation, free software everywhere else.
     | `/raster segment.py --inpaint gemini` | the image with the region painted magenta, so the model never sees what was there (the default `--inpaint local` sends nothing) |
     | `/shot scan.py --ai` | the screenshot, unredacted (it goes through `segment.py`) |
     | `/vidkit analyze.py` | a 640 px proxy of the recording, deleted from the Files API afterwards |
+    | `/vidkit transcribe.py --engine gemini` | the audio track as 16 kHz WAV; over ~18 MB it goes through the Files API and is deleted afterwards (the default `--engine whisper` sends nothing) |
 
     Don't send a screenshot that shows a live secret to a model. Revoke the secret, or use local
     `scan.py` (without `--ai`) and blur it first.

@@ -34,6 +34,7 @@ import mimetypes
 import os
 import re
 import secrets
+import socket
 import socketserver
 import sys
 import urllib.parse
@@ -134,10 +135,35 @@ def is_reviewable_text(root, rel_path):
     return target
 
 
-def make_handler(project_dir, host="127.0.0.1", port=8765, token=None):
+WILDCARD_HOSTS = {"", "0.0.0.0", "::"}
+
+
+def host_header(name, port):
+    """`name:port` as a browser sends it in Host (IPv6 literals bracketed)."""
+    if ":" in name and not name.startswith("["):
+        name = f"[{name}]"
+    return f"{name}:{port}"
+
+
+def browse_host(host):
+    """The address to print and open: a wildcard bind is reached on loopback."""
+    return "127.0.0.1" if host in WILDCARD_HOSTS else host
+
+
+def allowed_host_headers(host, port, extra=()):
+    names = {"localhost", "127.0.0.1", "::1"}
+    if host not in WILDCARD_HOSTS:
+        names.add(host)
+    names.update(extra)
+    return {host_header(n, port) for n in names}
+
+
+def make_handler(project_dir, host="127.0.0.1", port=8765, token=None, extra_hosts=()):
     root = Path(project_dir).resolve()
     token = token or secrets.token_urlsafe(32)
-    allowed_hosts = {f"{host}:{port}", f"localhost:{port}", f"127.0.0.1:{port}"}
+    # Checked on every request, GET included, so a DNS-rebinding page
+    # (another name that resolves to this machine) can't read the project.
+    allowed_hosts = allowed_host_headers(host, port, extra_hosts)
     allowed_origins = {f"http://{h}" for h in allowed_hosts}
 
     class ReviewHandler(http.server.BaseHTTPRequestHandler):
@@ -159,13 +185,24 @@ def make_handler(project_dir, host="127.0.0.1", port=8765, token=None):
                 return
             size = path.stat().st_size
             ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+            sandbox = path.suffix.lower() == ".svg"
             rng = self.headers.get("Range")
             if rng:
-                m = re.match(r"bytes=(\d+)-(\d*)", rng)
-                if m:
-                    start = int(m.group(1))
-                    end = int(m.group(2)) if m.group(2) else size - 1
+                m = re.match(r"bytes=(\d*)-(\d*)$", rng.strip())
+                if m and (m.group(1) or m.group(2)):
+                    if m.group(1):
+                        start = int(m.group(1))
+                        end = int(m.group(2)) if m.group(2) else size - 1
+                    else:  # suffix range: the last N bytes
+                        start = max(0, size - int(m.group(2)))
+                        end = size - 1
                     end = min(end, size - 1)
+                    if not start <= end < size:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
                     if start <= end < size:
                         length = end - start + 1
                         self.send_response(206)
@@ -173,6 +210,8 @@ def make_handler(project_dir, host="127.0.0.1", port=8765, token=None):
                         self.send_header("Accept-Ranges", "bytes")
                         self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                         self.send_header("Content-Length", str(length))
+                        if sandbox:
+                            self.send_header("Content-Security-Policy", "sandbox")
                         self.end_headers()
                         with path.open("rb") as fh:
                             fh.seek(start)
@@ -188,7 +227,7 @@ def make_handler(project_dir, host="127.0.0.1", port=8765, token=None):
             self.send_header("Content-Type", ctype)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(size))
-            if path.suffix.lower() == ".svg":
+            if sandbox:
                 # An SVG opened directly must not run script in the Studio origin.
                 self.send_header("Content-Security-Policy", "sandbox")
             self.end_headers()
@@ -199,7 +238,15 @@ def make_handler(project_dir, host="127.0.0.1", port=8765, token=None):
                         break
                     self.wfile.write(chunk)
 
+        def _host_ok(self):
+            if self.headers.get("Host") in allowed_hosts:
+                return True
+            self.send_error(421, "Unknown Host; start the studio with --allow-host for this name")
+            return False
+
         def do_GET(self):
+            if not self._host_ok():
+                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             if path in ("/", "/index.html"):
@@ -230,7 +277,10 @@ def make_handler(project_dir, host="127.0.0.1", port=8765, token=None):
                 return
             if path.startswith("/media/"):
                 rel = urllib.parse.unquote(path[len("/media/"):])
-                self._serve_file(reviewable_media(root, rel))
+                try:
+                    self._serve_file(reviewable_media(root, rel))
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # the browser dropped a range request while scrubbing
                 return
             self.send_error(404)
 
@@ -292,6 +342,9 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--open", action="store_true", help="open browser automatically")
+    ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                    help="extra host name the browser may use (e.g. the machine's name "
+                         "when binding 0.0.0.0); loopback names are always allowed")
     args = ap.parse_args()
 
     project_dir = Path(args.project).expanduser().resolve()
@@ -299,12 +352,16 @@ def main():
         sys.exit(f"❌ project directory not found: {project_dir}")
 
     info = discover_project(project_dir)
-    handler = make_handler(project_dir, args.host, args.port)
-    # Threaded, so a long media stream can't block saves or other requests.
-    socketserver.ThreadingTCPServer.allow_reuse_address = True
-    socketserver.ThreadingTCPServer.daemon_threads = True
-    with socketserver.ThreadingTCPServer((args.host, args.port), handler) as httpd:
-        url = f"http://{args.host}:{args.port}"
+    handler = make_handler(project_dir, args.host, args.port, extra_hosts=args.allow_host)
+
+    class Server(socketserver.ThreadingTCPServer):
+        # Threaded, so a long media stream can't block saves or other requests.
+        allow_reuse_address = True
+        daemon_threads = True
+        address_family = socket.AF_INET6 if ":" in args.host else socket.AF_INET
+
+    with Server((args.host, args.port), handler) as httpd:
+        url = f"http://{host_header(browse_host(args.host), args.port)}"
         print("=" * 64)
         print(f" 🎬 CREATIVE STACK — Editorial Review Studio")
         print(f"    Project : {project_dir}")

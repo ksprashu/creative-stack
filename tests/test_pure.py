@@ -1653,6 +1653,13 @@ class CreativeStackV2Test(unittest.TestCase):
             self.assertIn("[Speaker 1] Hello world", (Path(tmp) / "t.srt").read_text())
             self.assertIn("[Speaker 2] Next", (Path(tmp) / "t.vtt").read_text())
         payload = transcribe.words_to_whisper_json(words, cues)
+        # autocut.py --fillers must be able to read the Gemini JSON.
+        with tempfile.TemporaryDirectory() as tmp:
+            jf = Path(tmp) / "t.json"
+            jf.write_text(json.dumps(payload), encoding="utf-8")
+            timed = autocut.load_word_times(jf)
+            self.assertEqual([w for _, _, w in timed], ["Hello", "world", "Next"])
+            self.assertAlmostEqual(timed[-1][1], 2.4)
         self.assertEqual(payload["engine"], "gemini-transcribe-1")
         self.assertEqual(len(payload["transcription"][0]["tokens"]), 2)
 
@@ -1790,6 +1797,29 @@ class ReviewSafetyTest(unittest.TestCase):
             self.assertEqual(self._post(handler_cls, good, body=b"[1, 2]"), 400)
             self.assertEqual(self._post(handler_cls, {**good, "Content-Length": "-5"}), 400)
             self.assertIsNone(studio.reviewable_media(Path(tmp), "review_feedback.json"))
+
+    def test_allowed_hosts_cover_wildcard_and_ipv6_binds(self):
+        studio = self._load("scripts/review_studio.py", "review_studio_under_test")
+        hosts = studio.allowed_host_headers("0.0.0.0", 8765)
+        self.assertIn("127.0.0.1:8765", hosts)
+        self.assertIn("[::1]:8765", hosts)
+        self.assertNotIn("0.0.0.0:8765", hosts)
+        self.assertIn("[::1]:9000", studio.allowed_host_headers("::1", 9000))
+        self.assertIn("studio.lan:8765", studio.allowed_host_headers("0.0.0.0", 8765, ["studio.lan"]))
+        self.assertEqual(studio.browse_host("0.0.0.0"), "127.0.0.1")
+
+    def test_get_rejects_unknown_host(self):
+        studio = self._load("scripts/review_studio.py", "review_studio_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            handler_cls = studio.make_handler(tmp, "127.0.0.1", 8765, token="t0k")
+            handler = handler_cls.__new__(handler_cls)
+            handler.path = "/api/project"
+            handler.headers = {"Host": "rebind.attacker.example:8765"}
+            sent = {}
+            handler.send_error = lambda code, *a: sent.update(status=code)
+            handler._send_json = lambda payload, status=200: sent.update(status=status)
+            handler.do_GET()
+            self.assertEqual(sent["status"], 421)
 
     def test_text_endpoint_only_serves_visible_text_assets(self):
         studio = self._load("scripts/review_studio.py", "review_studio_under_test")

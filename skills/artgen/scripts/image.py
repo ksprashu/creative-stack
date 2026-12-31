@@ -332,9 +332,9 @@ def main():
             for layer_idx, (_, blob) in enumerate(outputs, 1):
                 layer_path = target.with_name(f"{target.stem}-layer-{layer_idx:02d}.png")
                 layer_path.write_bytes(blob)
+                G.provenance(layer_path, prompt, model, backend)
                 G.report(layer_path, f"layer {layer_idx}/{len(outputs)}")
                 written.append(layer_path)
-            G.provenance(target, prompt, model, backend)
         else:
             target.write_bytes(outputs[0][1])
             G.provenance(target, prompt, model, backend)

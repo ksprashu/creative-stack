@@ -259,12 +259,26 @@ def main():
         if model != LYRIA_LEGACY:
             print(f"◈ music → {out.name}  {G.DIM}({model}"
                   f"{f', ~{args.duration:.0f}s' if args.duration else ''}){G.RESET}")
+            generated = None
             try:
-                data, interaction_id, used, backend = generate_modern(
+                generated = generate_modern(
                     args.prompt, model, negative=args.negative,
                     image_path=args.image, ref_audio=args.ref,
                     edit_from=args.edit_from, duration_s=args.duration,
                     prefer=args.backend, timeout=args.timeout)
+            except SystemExit:
+                # Fall back to Vertex lyria-002 only for a plain auto request:
+                # never when AI Studio was asked for (lyria-002 is Vertex-only),
+                # and never for inputs lyria-002 cannot honour.
+                if (args.model != "auto" or args.backend == "aistudio"
+                        or args.image or args.ref or args.edit_from):
+                    raise
+                G.warn("Lyria 4/3.5 unavailable — falling back to Vertex lyria-002")
+                model = LYRIA_LEGACY
+            if generated is not None:
+                # Post-processing errors (encode, trim) surface as themselves;
+                # they are not a reason to generate again on another model.
+                data, interaction_id, used, backend = generated
                 raw = staging / "song.wav"
                 raw.write_bytes(data)
                 if args.duration and duration(raw) > args.duration + 1.0:
@@ -282,11 +296,6 @@ def main():
                 print(f"  {G.DIM}not loudness-normalised — run it through "
                       f"/sound mix.py, which will duck and master it{G.RESET}")
                 return 0
-            except SystemExit:
-                if args.model != "auto" or args.image or args.ref or args.edit_from:
-                    raise
-                G.warn("Lyria 4/3.5 unavailable — falling back to Vertex lyria-002")
-                model = LYRIA_LEGACY
 
         target = args.duration or CLIP_SECONDS
         needed = max(1, math.ceil((target - CROSSFADE)

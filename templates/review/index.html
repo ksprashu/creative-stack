@@ -252,6 +252,16 @@
         attachWaveMarkup(canvas, audio);
       } else if (kind === "text") {
         const resp = await fetch("/api/text?path=" + encodeURIComponent(path));
+        if (!resp.ok) {
+          // Never open an empty editor for a file that failed to load: queuing
+          // an edit from it would blank the file on --apply-script-edits.
+          vp.innerHTML = "";
+          const err = document.createElement("div");
+          err.className = "hint";
+          err.textContent = `Could not load ${path} (HTTP ${resp.status}).`;
+          vp.appendChild(err);
+          return;
+        }
         const data = await resp.json();
         state.textOriginal = data.content || "";
         const wrap = document.createElement("div");
@@ -269,7 +279,7 @@
             saved_at: new Date().toISOString(),
           });
           state.annotations.push({
-            id: "note-" + (state.annotations.length + 1),
+            id: nextNoteId(),
             asset: path, kind: "text", tag: "change-text",
             comment: `Updated script/caption text in ${path}`,
           });
@@ -437,7 +447,7 @@
       const comment = $("commentInput").value.trim();
       if (!comment || !state.activePath) return;
       const item = {
-        id: "note-" + (state.annotations.length + 1),
+        id: nextNoteId(),
         asset: state.activePath,
         kind: state.activeKind,
         tag: $("tagSelect").value,
@@ -455,6 +465,12 @@
       drawOverlay();
       if ($("waveCanvas")) drawWaveform($("waveCanvas"));
     };
+
+    function nextNoteId() {
+      // Unique even after notes are removed: one past the highest used number.
+      const used = state.annotations.map((n) => parseInt(String(n.id || "").replace(/^note-/, ""), 10) || 0);
+      return "note-" + (Math.max(0, ...used) + 1);
+    }
 
     function renderNotes() {
       $("noteCount").textContent = String(state.annotations.length);
