@@ -109,6 +109,20 @@ def safe_resolve(root, rel_path):
     return target
 
 
+MAX_FEEDBACK_BYTES = 5 * 1024 * 1024
+MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS
+
+
+def reviewable_media(root, rel_path):
+    """The visible, in-project media files that discovery lists; else None."""
+    target = safe_resolve(root, rel_path)
+    if target is None or not target.is_file() or target.suffix.lower() not in MEDIA_EXTS:
+        return None
+    if any(part.startswith(".") for part in target.relative_to(Path(root).resolve()).parts):
+        return None
+    return target
+
+
 def is_reviewable_text(root, rel_path):
     """True for the visible, in-project text files that discovery lists."""
     target = safe_resolve(root, rel_path)
@@ -174,6 +188,9 @@ def make_handler(project_dir, host="127.0.0.1", port=8765, token=None):
             self.send_header("Content-Type", ctype)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(size))
+            if path.suffix.lower() == ".svg":
+                # An SVG opened directly must not run script in the Studio origin.
+                self.send_header("Content-Security-Policy", "sandbox")
             self.end_headers()
             with path.open("rb") as fh:
                 while True:
@@ -213,7 +230,7 @@ def make_handler(project_dir, host="127.0.0.1", port=8765, token=None):
                 return
             if path.startswith("/media/"):
                 rel = urllib.parse.unquote(path[len("/media/"):])
-                self._serve_file(safe_resolve(root, rel))
+                self._serve_file(reviewable_media(root, rel))
                 return
             self.send_error(404)
 
@@ -232,20 +249,36 @@ def make_handler(project_dir, host="127.0.0.1", port=8765, token=None):
                             == "application/json")):
                 self._send_json({"ok": False, "error": "forbidden"}, status=403)
                 return
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(min(length, 5 * 1024 * 1024))
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_FEEDBACK_BYTES:
+                self._send_json({"ok": False, "error": "bad Content-Length"}, status=400)
+                return
+            raw = self.rfile.read(length)
             try:
                 payload = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
-            if not isinstance(payload, dict):
-                self._send_json({"ok": False, "error": "feedback must be a JSON object"}, status=400)
+            if (not isinstance(payload, dict)
+                    or not isinstance(payload.get("annotations", []), list)
+                    or not isinstance(payload.get("script_edits", []), list)):
+                self._send_json({"ok": False, "error": "feedback must be an object with list "
+                                 "'annotations' and 'script_edits'"}, status=400)
                 return
             payload.setdefault("version", 1)
             payload["project"] = root.name
             out = root / "review_feedback.json"
-            out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            if out.is_symlink():
+                self._send_json({"ok": False, "error": "review_feedback.json is a symlink"}, status=409)
+                return
+            # Write beside it and swap in, so a save never follows a link out
+            # of the project or leaves a half-written file.
+            tmp = root / f".review_feedback.{secrets.token_hex(4)}.tmp"
+            tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, out)
             self._send_json({"ok": True, "path": str(out),
                              "count": len(payload.get("annotations") or [])})
 
@@ -267,8 +300,10 @@ def main():
 
     info = discover_project(project_dir)
     handler = make_handler(project_dir, args.host, args.port)
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer((args.host, args.port), handler) as httpd:
+    # Threaded, so a long media stream can't block saves or other requests.
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    socketserver.ThreadingTCPServer.daemon_threads = True
+    with socketserver.ThreadingTCPServer((args.host, args.port), handler) as httpd:
         url = f"http://{args.host}:{args.port}"
         print("=" * 64)
         print(f" 🎬 CREATIVE STACK — Editorial Review Studio")

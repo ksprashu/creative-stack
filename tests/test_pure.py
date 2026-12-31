@@ -1787,6 +1787,9 @@ class ReviewSafetyTest(unittest.TestCase):
             self.assertFalse((Path(tmp) / "review_feedback.json").exists())
             self.assertEqual(self._post(handler_cls, good), 200)
             self.assertTrue((Path(tmp) / "review_feedback.json").exists())
+            self.assertEqual(self._post(handler_cls, good, body=b"[1, 2]"), 400)
+            self.assertEqual(self._post(handler_cls, {**good, "Content-Length": "-5"}), 400)
+            self.assertIsNone(studio.reviewable_media(Path(tmp), "review_feedback.json"))
 
     def test_text_endpoint_only_serves_visible_text_assets(self):
         studio = self._load("scripts/review_studio.py", "review_studio_under_test")

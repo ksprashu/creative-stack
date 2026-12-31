@@ -136,7 +136,11 @@ def extract_annotated_frames(doc, project_dir, out_dir):
             continue
         if not src.is_file():
             continue
-        dst = out_dir / f"{_safe_name(item.get('id', ''), f'note-{idx}')}.png"
+        # The index keeps names unique even when imported ids repeat.
+        dst = out_dir / f"{idx:03d}-{_safe_name(item.get('id', ''), 'note')}.png"
+        if dst.is_symlink():
+            print(f"! skipped note {idx}: output path is a symlink", file=sys.stderr)
+            continue
         if kind == "video":
             at = float(item.get("at") or 0.0)
             subprocess.run([
