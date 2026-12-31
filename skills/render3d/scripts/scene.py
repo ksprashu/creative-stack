@@ -65,12 +65,20 @@ def parse_frame_list(raw):
     return sorted(set(out))
 
 
+SCENE_FILES = ("params.json", "world.py", "assets.py", "camera.py", "compositor.py", "main.py")
+
+
 def scaffold_scene(scene_dir, width=1920, height=1080, fps=30, frames=90,
                    brand_profile=None, mode="dark"):
     """Write a clean modular procedural Blender scene package (`params.json` + 5 `.py` modules)."""
     tokens = brand.load(brand_profile)
     palette = B.palette(tokens, mode)
     scene_dir = Path(scene_dir)
+    # Never scaffold over a scene someone has already edited.
+    existing = [name for name in SCENE_FILES if (scene_dir / name).exists()]
+    if existing:
+        B.die(f"{scene_dir} already has {', '.join(existing)}; "
+              "scaffold into a new directory instead")
     scene_dir.mkdir(parents=True, exist_ok=True)
 
     params = {
@@ -194,6 +202,11 @@ def build_camera(scene, params, target=(0.0, 0.0, 1.1)):
 
     (scene_dir / "compositor.py").write_text('''"""Compositor pass: subtle bloom/glare and clean color polish."""
 def build_compositor(scene, params):
+    # Blender 5 replaced scene.node_tree with node-group compositing; this
+    # scaffold targets the 4.x API, so skip the pass there instead of failing.
+    if not hasattr(scene, "node_tree"):
+        print("CS: compositor pass skipped (Blender 5 compositing API not scaffolded yet)")
+        return
     scene.use_nodes = True
     nt = scene.node_tree
     nt.nodes.clear()
@@ -257,7 +270,9 @@ def run_blender_scene(job, verbose=False):
     blender = B.blender_bin()
     env = dict(os.environ)
     env["CREATIVE_STACK_SCENE_JOB"] = json.dumps(job)
-    cmd = [str(blender), "-b", "--factory-startup", "--python", str(RUNNER)]
+    # Without --python-exit-code a Python error inside Blender still exits 0.
+    cmd = [str(blender), "-b", "--factory-startup", "--python-exit-code", "1",
+           "--python", str(RUNNER)]
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
     tail = []

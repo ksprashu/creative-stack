@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <meta name="review-token" content="__REVIEW_TOKEN__">
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Creative Stack — Editorial Review Studio</title>
@@ -463,13 +464,20 @@
         const card = document.createElement("div");
         card.className = "note-card";
         const where = n.start != null ? `${fmt(n.start)}–${fmt(n.end)}` : (n.at != null ? fmt(n.at) : "still");
-        card.innerHTML = `
-          <div class="note-head">
-            <span class="tag">${n.tag}</span>
-            <span class="hint">${n.asset} · ${where}</span>
-          </div>
-          <div>${n.comment.replace(/</g, "&lt;")}</div>
-        `;
+        // Build with textContent: tag, asset and comment come from
+        // review_feedback.json, which is not trusted markup.
+        const head = document.createElement("div");
+        head.className = "note-head";
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = String(n.tag ?? "");
+        const hint = document.createElement("span");
+        hint.className = "hint";
+        hint.textContent = `${n.asset ?? ""} · ${where}`;
+        head.append(tag, hint);
+        const body = document.createElement("div");
+        body.textContent = String(n.comment ?? "");
+        card.replaceChildren(head, body);
         card.onclick = async () => {
           if (state.activePath !== n.asset) await selectAsset(n.kind, n.asset);
           if (state.videoEl && n.at != null) { state.videoEl.currentTime = n.at; state.videoEl.pause(); drawOverlay(); }
@@ -492,7 +500,11 @@
         script_edits: state.scriptEdits,
       };
       const res = await fetch("/api/feedback", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Review-Token": document.querySelector('meta[name="review-token"]').content,
+        },
         body: JSON.stringify(payload),
       });
       const out = await res.json();

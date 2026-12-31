@@ -102,21 +102,22 @@ def words_to_cues(words, max_len=42, max_gap=0.8):
             spk_change = spk is not None and spk != buf[-1].get("speaker")
             if spk_change or gap > max_gap or (max_len and len(cur_text) + 1 + len(w) > max_len):
                 prefix = f"[{buf[0]['speaker']}] " if buf[0].get("speaker") else ""
-                cues.append((buf[0]["start"], buf[-1]["end"],
-                             prefix + " ".join(x["word"] for x in buf)))
+                cues.append({"start": buf[0]["start"], "end": buf[-1]["end"],
+                             "text": prefix + " ".join(x["word"] for x in buf)})
                 buf = []
         buf.append({"start": start, "end": end, "word": w, "speaker": spk})
     if buf:
         prefix = f"[{buf[0]['speaker']}] " if buf[0].get("speaker") else ""
-        cues.append((buf[0]["start"], buf[-1]["end"],
-                     prefix + " ".join(x["word"] for x in buf)))
+        cues.append({"start": buf[0]["start"], "end": buf[-1]["end"],
+                     "text": prefix + " ".join(x["word"] for x in buf)})
     return cues
 
 
 def words_to_whisper_json(words, cues):
     """Emit a whisper.cpp `-ojf` compatible JSON payload so captions.py --words works."""
     transcription = []
-    for start, end, text in cues:
+    for cue in cues:
+        start, end, text = cue["start"], cue["end"], cue["text"]
         seg_words = [
             w for w in words
             if float(w.get("start", 0.0)) >= start - 0.02
@@ -216,7 +217,7 @@ def transcribe_gemini(wav_path, duration_s, args, out_prefix):
     write_srt(srt, cues)
     write_vtt(out_prefix.with_suffix(".vtt"), cues)
     out_prefix.with_suffix(".txt").write_text(
-        "\n".join(text for _, _, text in cues) + "\n", encoding="utf-8")
+        "\n".join(cue["text"] for cue in cues) + "\n", encoding="utf-8")
     out_prefix.with_suffix(".json").write_text(
         json.dumps(words_to_whisper_json(words, cues), indent=2) + "\n",
         encoding="utf-8")

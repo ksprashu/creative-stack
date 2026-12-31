@@ -33,6 +33,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import socketserver
 import sys
 import urllib.parse
@@ -70,8 +71,10 @@ def discover_project(project_dir):
             texts.append(rel)
 
     def _read_json(name):
-        f = root / name
-        if f.is_file():
+        # Same path jail as media reads: a symlinked metadata file must not
+        # expose JSON from outside the project.
+        f = safe_resolve(root, name)
+        if f is not None and f.is_file():
             try:
                 return json.loads(f.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
@@ -106,8 +109,22 @@ def safe_resolve(root, rel_path):
     return target
 
 
-def make_handler(project_dir):
+def is_reviewable_text(root, rel_path):
+    """True for the visible, in-project text files that discovery lists."""
+    target = safe_resolve(root, rel_path)
+    if target is None or not target.is_file() or target.suffix.lower() not in TEXT_EXTS:
+        return None
+    rel = target.relative_to(Path(root).resolve())
+    if any(part.startswith(".") for part in rel.parts):
+        return None
+    return target
+
+
+def make_handler(project_dir, host="127.0.0.1", port=8765, token=None):
     root = Path(project_dir).resolve()
+    token = token or secrets.token_urlsafe(32)
+    allowed_hosts = {f"{host}:{port}", f"localhost:{port}", f"127.0.0.1:{port}"}
+    allowed_origins = {f"http://{h}" for h in allowed_hosts}
 
     class ReviewHandler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -172,7 +189,10 @@ def make_handler(project_dir):
                 if not TEMPLATE.is_file():
                     self.send_error(500, f"Missing review template: {TEMPLATE}")
                     return
-                body = TEMPLATE.read_bytes()
+                # The per-session token is only readable by same-origin pages,
+                # so a page on another site cannot forge a feedback save.
+                body = TEMPLATE.read_text(encoding="utf-8").replace(
+                    "__REVIEW_TOKEN__", token).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -185,8 +205,8 @@ def make_handler(project_dir):
             if path == "/api/text":
                 qs = urllib.parse.parse_qs(parsed.query)
                 rel = (qs.get("path") or [""])[0]
-                target = safe_resolve(root, rel)
-                if not target or not target.is_file():
+                target = is_reviewable_text(root, rel)
+                if not target:
                     self._send_json({"error": "not found"}, status=404)
                     return
                 self._send_json({"path": rel, "content": target.read_text(encoding="utf-8", errors="replace")})
@@ -202,12 +222,25 @@ def make_handler(project_dir):
             if parsed.path != "/api/feedback":
                 self.send_error(404)
                 return
+            # CSRF and DNS-rebinding guard: the request must come from this
+            # server's own page, carry the session token, and be JSON.
+            origin = self.headers.get("Origin")
+            if (self.headers.get("Host") not in allowed_hosts
+                    or (origin is not None and origin not in allowed_origins)
+                    or not secrets.compare_digest(self.headers.get("X-Review-Token", ""), token)
+                    or not (self.headers.get("Content-Type", "").split(";")[0].strip()
+                            == "application/json")):
+                self._send_json({"ok": False, "error": "forbidden"}, status=403)
+                return
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(min(length, 5 * 1024 * 1024))
             try:
                 payload = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+            if not isinstance(payload, dict):
+                self._send_json({"ok": False, "error": "feedback must be a JSON object"}, status=400)
                 return
             payload.setdefault("version", 1)
             payload["project"] = root.name
@@ -233,7 +266,7 @@ def main():
         sys.exit(f"❌ project directory not found: {project_dir}")
 
     info = discover_project(project_dir)
-    handler = make_handler(project_dir)
+    handler = make_handler(project_dir, args.host, args.port)
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer((args.host, args.port), handler) as httpd:
         url = f"http://{args.host}:{args.port}"

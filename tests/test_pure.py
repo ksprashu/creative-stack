@@ -1641,8 +1641,17 @@ class CreativeStackV2Test(unittest.TestCase):
         ]
         cues = transcribe.words_to_cues(words, max_len=42, max_gap=0.8)
         self.assertEqual(len(cues), 2)
-        self.assertEqual(cues[0][2], "[Speaker 1] Hello world")
-        self.assertEqual(cues[1][2], "[Speaker 2] Next")
+        self.assertEqual(cues[0]["text"], "[Speaker 1] Hello world")
+        self.assertEqual(cues[1]["text"], "[Speaker 2] Next")
+        # The cues must flow through vidlib's clamp and writers unchanged in
+        # shape, which is what --engine gemini does with them.
+        import vidlib  # noqa: PLC0415
+        clamped = vidlib.clamp_cues(cues, 10.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            vidlib.write_srt(Path(tmp) / "t.srt", clamped)
+            vidlib.write_vtt(Path(tmp) / "t.vtt", clamped)
+            self.assertIn("[Speaker 1] Hello world", (Path(tmp) / "t.srt").read_text())
+            self.assertIn("[Speaker 2] Next", (Path(tmp) / "t.vtt").read_text())
         payload = transcribe.words_to_whisper_json(words, cues)
         self.assertEqual(payload["engine"], "gemini-transcribe-1")
         self.assertEqual(len(payload["transcription"][0]["tokens"]), 2)
@@ -1741,6 +1750,66 @@ class CreativeStackV2Test(unittest.TestCase):
             summary = feedback.summarize_feedback(doc)
             self.assertIn("[fix-layout] `draft.mp4` (@4.20s, box=[100, 200, 300, 800])", summary)
             self.assertIn("[re-record-me] `voice.wav` (1.00s–3.50s)", summary)
+
+
+
+class ReviewSafetyTest(unittest.TestCase):
+    """Review Studio and feedback.py must stay inside the reviewed project."""
+
+    @staticmethod
+    def _load(path, name):
+        spec = importlib.util.spec_from_file_location(name, ROOT / path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _post(self, handler_cls, headers, body=b'{"annotations": []}'):
+        handler = handler_cls.__new__(handler_cls)
+        handler.path = "/api/feedback"
+        handler.headers = {"Content-Length": str(len(body)), **headers}
+        handler.rfile = io.BytesIO(body)
+        sent = {}
+        handler._send_json = lambda payload, status=200: sent.update(status=status, payload=payload)
+        handler.send_error = lambda code, *a: sent.update(status=code)
+        handler.do_POST()
+        return sent["status"]
+
+    def test_feedback_post_requires_token_host_and_json(self):
+        studio = self._load("scripts/review_studio.py", "review_studio_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            handler_cls = studio.make_handler(tmp, "127.0.0.1", 8765, token="t0k")
+            good = {"Host": "127.0.0.1:8765", "Content-Type": "application/json",
+                    "X-Review-Token": "t0k", "Origin": "http://127.0.0.1:8765"}
+            self.assertEqual(self._post(handler_cls, {**good, "X-Review-Token": "nope"}), 403)
+            self.assertEqual(self._post(handler_cls, {**good, "Origin": "https://evil.example"}), 403)
+            self.assertEqual(self._post(handler_cls, {**good, "Content-Type": "text/plain"}), 403)
+            self.assertEqual(self._post(handler_cls, {**good, "Host": "evil.example:8765"}), 403)
+            self.assertFalse((Path(tmp) / "review_feedback.json").exists())
+            self.assertEqual(self._post(handler_cls, good), 200)
+            self.assertTrue((Path(tmp) / "review_feedback.json").exists())
+
+    def test_text_endpoint_only_serves_visible_text_assets(self):
+        studio = self._load("scripts/review_studio.py", "review_studio_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "script.md").write_text("ok", encoding="utf-8")
+            (root / "secret.json").write_text("{}", encoding="utf-8")
+            (root / ".env.txt").write_text("x", encoding="utf-8")
+            self.assertIsNotNone(studio.is_reviewable_text(root, "script.md"))
+            self.assertIsNone(studio.is_reviewable_text(root, "secret.json"))
+            self.assertIsNone(studio.is_reviewable_text(root, ".env.txt"))
+            self.assertIsNone(studio.is_reviewable_text(root, "../outside.md"))
+
+    def test_feedback_cli_rejects_paths_outside_the_project(self):
+        sys.path.insert(0, str(ROOT / "skills/produce/scripts"))
+        feedback = self._load("skills/produce/scripts/feedback.py", "feedback_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            root.mkdir()
+            self.assertIsNone(feedback._inside(root.resolve(), "../x.png"))
+            self.assertIsNotNone(feedback._inside(root.resolve(), "frames/a.png"))
+            self.assertEqual(feedback._safe_name("../../etc/evil", "note-1"), "etc-evil")
+            self.assertEqual(feedback._safe_name("..", "note-1"), "note-1")
 
 
 if __name__ == "__main__":

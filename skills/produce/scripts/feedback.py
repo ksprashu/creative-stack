@@ -27,6 +27,7 @@ agent can visually inspect every area the user marked up.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -94,6 +95,26 @@ def summarize_feedback(doc):
     return "\n".join(lines)
 
 
+# Inline edits from the Review Studio only ever target its text assets.
+EDITABLE_EXTS = {".srt", ".vtt", ".md", ".txt"}
+
+
+def _inside(root, rel):
+    """Resolve `rel` under `root`; None if it escapes (traversal or symlink)."""
+    target = (root / str(rel).lstrip("/")).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return None
+    return target
+
+
+def _safe_name(raw, fallback):
+    """A frame file name that cannot leave the output directory."""
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(raw)).strip(".-")
+    return name or fallback
+
+
 def extract_annotated_frames(doc, project_dir, out_dir):
     """Extract paused video frames and overlay the user's box/pin onto PNGs for agent vision."""
     ffmpeg = hostenv.ffmpeg_bin("ffmpeg")
@@ -109,10 +130,13 @@ def extract_annotated_frames(doc, project_dir, out_dir):
         kind = item.get("kind")
         if kind not in ("video", "image"):
             continue
-        src = (project_dir / str(item.get("asset", ""))).resolve()
+        src = _inside(project_dir, item.get("asset", ""))
+        if src is None:
+            print(f"! skipped note {idx}: asset is outside the project", file=sys.stderr)
+            continue
         if not src.is_file():
             continue
-        dst = out_dir / f"{item.get('id', f'note-{idx}')}.png"
+        dst = out_dir / f"{_safe_name(item.get('id', ''), f'note-{idx}')}.png"
         if kind == "video":
             at = float(item.get("at") or 0.0)
             subprocess.run([
@@ -157,11 +181,11 @@ def main():
     if args.apply_script_edits and doc["script_edits"]:
         root = fb_path.parent.resolve()
         for ed in doc["script_edits"]:
-            rel = str(ed.get("path", "")).lstrip("/")
-            target = (root / rel).resolve()
-            try:
-                target.relative_to(root)
-            except ValueError:
+            target = _inside(root, ed.get("path", ""))
+            if (target is None or target.suffix.lower() not in EDITABLE_EXTS
+                    or any(part.startswith(".") for part in target.relative_to(root).parts)):
+                print(f"! skipped edit to {ed.get('path')!r}: not a reviewable text file in the project",
+                      file=sys.stderr)
                 continue
             target.write_text(ed.get("updated_content", ""), encoding="utf-8")
             print(f"✓ applied inline text edit → {target.relative_to(root)}")
