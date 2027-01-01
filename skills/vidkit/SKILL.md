@@ -92,6 +92,19 @@ in the frame, and the motion detector will happily push in on them.
    python3 scripts/captions.py -i out/zoomed.mp4 -s out/cut.srt -o out/captioned.mp4 --style pill
    python3 scripts/captions.py -i out/zoomed.mp4 -s out/cut.srt -o out/yt.mp4 --soft
    ```
+   Check a cut before rendering, or make a separate SRT for review.
+   ```bash
+   python3 scripts/captions.py -s out/cut.srt --lint
+   python3 scripts/captions.py -s out/cut.srt --reflow -o out/readable.srt
+   ```
+   Both commands exit 1 if problems remain. Burns warn about the five worst
+   cues and continue. Under `video.captions` the defaults are `maxCps` 17,
+   `minDuration` 1 second, `maxLines` 2 and `maxChars` 42. Set `maxDuration`
+   in seconds for an optional upper limit. `--max-chars` overrides the width.
+   Reflow can join rushed neighbours up to 250 ms apart and split long text
+   at word boundaries. Check timing by ear. Overlaps, markup, unbreakable
+   words and cues with too little time may still need manual editing.
+
    For shorts and social cuts, animate them word by word — still one libass pass, seconds
    not minutes. `highlight` lights the current word; `karaoke` sweeps the accent through the
    line. `--words` takes whisper's full JSON (`whisper-cli … -ojf`) for exact timing; without
