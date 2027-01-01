@@ -19,6 +19,10 @@ Most social platforms autoplay muted, so burned-in captions are the difference
 between a watched video and a scrolled-past one. YouTube and blog embeds prefer
 a soft track instead — this does both.
 
+    # check an SRT or write a separate, reflowed SRT without a video
+    python3 captions.py -s cut.srt --lint
+    python3 captions.py -s cut.srt --reflow -o readable.srt
+
     # burned in, brand-styled
     python3 captions.py -i cut.mp4 -s cut.srt -o captioned.mp4
 
@@ -55,7 +59,8 @@ import tempfile
 import textwrap
 from pathlib import Path
 
-from vidlib import die, ffmpeg, parse_srt, probe, tokens
+import captionlint
+from vidlib import die, ffmpeg, hms, parse_srt, probe, tokens, write_srt
 import hostenv  # noqa: E402  - importable once vidlib has set sys.path
 
 ASS_HEADER = """[Script Info]
@@ -294,12 +299,21 @@ def check_font(name):
               f"'{resolved}'. Install it: {hostenv.font_install_hint(name)}")
 
 
+def report(cues, rules, limit=None):
+    errors = captionlint.lint(cues, rules)
+    for number, start, reasons in errors[:limit]:
+        print(f"cue {number} at {hms(start)}: {reasons}", file=sys.stderr)
+    if limit and len(errors) > limit:
+        print(f"{len(errors) - limit} more cues flagged. Run --lint for details.", file=sys.stderr)
+    return bool(errors)
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--input", "-i", help="video to caption (omit with --ass-only)")
     ap.add_argument("--srt", "-s", required=True)
-    ap.add_argument("--output", "-o", required=True)
+    ap.add_argument("--output", "-o", help="destination (omit with --lint)")
     ap.add_argument("--style", default="outline",
                     choices=["outline", "box", "pill", "karaoke", "highlight"])
     ap.add_argument("--words", help="whisper.cpp full JSON (-ojf) for real word "
@@ -307,6 +321,9 @@ def main():
     ap.add_argument("--accent", default=None,
                     help="karaoke/highlight colour, #RRGGBB (default: brand accent)")
     ap.add_argument("--position", default="bottom", choices=["bottom", "top"])
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--lint", action="store_true", help="report SRT problems and exit 1 if any")
+    mode.add_argument("--reflow", action="store_true", help="write a separate SRT and lint it")
     ap.add_argument("--soft", action="store_true",
                     help="mux a selectable subtitle track instead of burning in")
     ap.add_argument("--ass-only", action="store_true",
@@ -317,11 +334,15 @@ def main():
     ap.add_argument("--color", default=None, help="override text colour, #RRGGBB")
     ap.add_argument("--margin", type=int, default=0,
                     help="override distance from the frame edge in px")
-    ap.add_argument("--max-chars", type=int, default=42)
+    ap.add_argument("--max-chars", type=int, help="override video.captions.maxChars")
     ap.add_argument("--no-bold", dest="bold", action="store_false", default=True)
     ap.add_argument("--crf", type=int, default=18, help="quality of the burn re-encode")
     args = ap.parse_args()
 
+    if (args.lint or args.reflow) and (args.soft or args.ass_only):
+        ap.error("SRT checks cannot be combined with --soft or --ass-only")
+    if not args.lint and not args.output:
+        ap.error("--output is required unless using --lint")
     srt = Path(args.srt)
     if not srt.exists():
         die(f"transcript not found: {srt}")
@@ -330,6 +351,20 @@ def main():
         die(f"{srt} has no cues.")
 
     theme = tokens(args.brand)
+    try:
+        rules = captionlint.limits(theme["video"], args.max_chars)
+    except ValueError as exc:
+        die(str(exc))
+    args.max_chars = rules["maxChars"]
+    if args.lint:
+        return int(report(cues, rules))
+    if args.reflow:
+        target = Path(args.output)
+        if target.suffix.lower() != ".srt" or (target.exists() and target.samefile(srt)):
+            die("--reflow needs a separate .srt output")
+        result = captionlint.reflow(cues, rules)
+        write_srt(target, result)
+        return int(report(result, rules))
     if args.input:
         meta = probe(args.input)
     elif args.ass_only:
@@ -337,6 +372,9 @@ def main():
                 "height": theme["video"]["resolution"][1], "has_audio": False}
     else:
         die("--input is required unless --ass-only is set")
+
+    if not args.soft and not args.ass_only:
+        report(cues, rules, limit=5)
 
     font = args.font or theme["video"]["captionFont"]
     check_font(font)
