@@ -115,11 +115,25 @@ def _safe_name(raw, fallback):
     return name or fallback
 
 
+def _rasterize_svg(src, dst):
+    """Rasterize an SVG asset to PNG so Pillow can draw annotation markup on it."""
+    rsvg = hostenv.which("rsvg-convert")
+    if rsvg:
+        subprocess.run([rsvg, "-w", "1600", "-o", str(dst), str(src)], check=True)
+        return True
+    magick = hostenv.magick_cmd()
+    if magick:
+        subprocess.run([*magick, str(src), str(dst)], check=True)
+        return True
+    return False
+
+
 def extract_annotated_frames(doc, project_dir, out_dir):
     """Extract paused video frames and overlay the user's box/pin onto PNGs for agent vision."""
-    ffmpeg = hostenv.ffmpeg_bin("ffmpeg")
-    if not ffmpeg:
-        sys.exit("❌ ffmpeg required to extract annotated frames. " + hostenv.ffmpeg_install_hint())
+    has_video = any(item.get("kind") == "video" for item in doc["annotations"])
+    ffmpeg = hostenv.ffmpeg_bin("ffmpeg") if has_video else None
+    if has_video and not ffmpeg:
+        sys.exit("❌ ffmpeg required to extract annotated video frames. " + hostenv.ffmpeg_install_hint())
     from PIL import Image, ImageDraw  # noqa: PLC0415
 
     project_dir = Path(project_dir).resolve()
@@ -147,6 +161,12 @@ def extract_annotated_frames(doc, project_dir, out_dir):
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 "-ss", f"{at:.3f}", "-i", str(src), "-frames:v", "1", str(dst),
             ], check=True)
+            img = Image.open(dst).convert("RGB")
+        elif src.suffix.lower() == ".svg":
+            if not _rasterize_svg(src, dst):
+                print(f"! skipped note {idx}: rsvg-convert (or ImageMagick) required to rasterize {src.name}",
+                      file=sys.stderr)
+                continue
             img = Image.open(dst).convert("RGB")
         else:
             img = Image.open(src).convert("RGB")

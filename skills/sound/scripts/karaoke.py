@@ -251,6 +251,26 @@ def resolve_engine(requested):
     return "demucs" if demucs_bin else "center-cut"
 
 
+def match_roformer_stems(wav_paths, src_stem):
+    """Match `(vocals_path, instrumental_path)` using only the suffix generated after `src_stem`.
+
+    Searching the entire filename breaks when the source track itself contains
+    the words `vocals` or `instrumental` (e.g. `my_vocals_cover.mp3`).
+    """
+    voc = None
+    inst = None
+    prefix = str(src_stem)
+    for w in sorted(Path(p) for p in wav_paths):
+        name = w.name
+        suffix = name[len(prefix):] if prefix and name.startswith(prefix) else name
+        low = suffix.lower()
+        if "(vocals)" in low or "_vocals_" in low or low.endswith("_vocals.wav"):
+            voc = voc or w
+        elif "(instrumental)" in low or "_instrumental_" in low or low.endswith("_instrumental.wav"):
+            inst = inst or w
+    return voc, inst
+
+
 def separate_stems(src, inst_dst, voc_dst, engine):
     """Write `inst_dst` (instrumental WAV) and `voc_dst` (vocals WAV)."""
     if engine == "none":
@@ -271,10 +291,10 @@ def separate_stems(src, inst_dst, voc_dst, engine):
                 "--output_format", "WAV",
             ])
             wavs = sorted(Path(tmp).glob("*.wav"))
-            voc = next((w for w in wavs if "(Vocals)" in w.name or "vocals" in w.name.lower()), None)
-            inst = next((w for w in wavs if "(Instrumental)" in w.name or "instrumental" in w.name.lower()), None)
+            voc, inst = match_roformer_stems(wavs, Path(src).stem)
             if not inst or not voc:
-                S.die(f"audio-separator did not produce Vocals/Instrumental WAVs in {tmp}")
+                S.die(f"audio-separator did not produce Vocals/Instrumental WAVs in {tmp} "
+                      f"(found: {[w.name for w in wavs]})")
             S.ffmpeg(["-i", str(inst), "-ar", str(S.RATE), "-ac", "2",
                       "-c:a", "pcm_s24le", str(inst_dst)])
             S.ffmpeg(["-i", str(voc), "-ar", str(S.RATE), "-ac", "1",
@@ -337,6 +357,16 @@ def shift_key_and_tempo(wav_in, wav_out, semitones=0.0, tempo=1.0):
           "Install it via: python3 scripts/packages.py --install")
 
 
+def _is_no_speech_output(stdout, stderr):
+    combined = f"{stdout or ''}\n{stderr or ''}".lower()
+    return any(tok in combined for tok in (
+        "returned no transcript words",
+        "no speech",
+        "0 cues",
+        "produced no subtitle cues",
+    ))
+
+
 def ensure_karaoke_subtitles(vocals_wav, srt_path, words_path, ass_path,
                              brand=None, accent=None, transcribe_engine="whisper"):
     """Transcribe `vocals_wav` (if needed) and build the `\\kf` karaoke `.ass` file."""
@@ -353,6 +383,9 @@ def ensure_karaoke_subtitles(vocals_wav, srt_path, words_path, ass_path,
             capture_output=True, text=True,
         )
         if proc.returncode != 0 or not srt_path.exists():
+            if transcribe_engine == "gemini" and not _is_no_speech_output(proc.stdout, proc.stderr):
+                detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+                S.die(f"Gemini transcription failed (use --transcribe-engine whisper for local):\n{detail}")
             info = S.probe(vocals_wav)
             dur = max(1.0, info["duration"])
             srt_path.write_text(

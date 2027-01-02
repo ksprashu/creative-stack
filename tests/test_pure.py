@@ -1605,20 +1605,39 @@ class CreativeStackV2Test(unittest.TestCase):
         self.assertEqual(art_image.DEFAULT_VERIFIER, "gemini-helium")
         self.assertEqual(art_image.chain("gemini-nano-banana-3", False, nb3_only=True),
                          ["gemini-nano-banana-3"])
+        with self.assertRaises(SystemExit):
+            art_image.chain("gemini-3-pro-image", False, nb3_only=True)
+        self.assertIsNone(art_image.validate_mode_outputs([("image/png", b"png")], svg=True))
+        self.assertIsNotNone(art_image.validate_mode_outputs(
+            [("image/svg+xml", b"<svg/>"), ("image/png", b"png")], svg=True))
+        self.assertIsNone(art_image.validate_mode_outputs([("image/png", b"only-one")], decompose=True))
+        self.assertEqual(len(art_image.validate_mode_outputs(
+            [("image/png", b"l1"), ("image/png", b"l2")], decompose=True)), 2)
         cfg = art_image.build_image_config_kwargs("9:16", "4K", transparent=True, task="SVG_LAYERING")
         self.assertEqual(cfg, {"aspect_ratio": "9:16", "image_size": "4K",
                                "background": "transparent", "task": "SVG_LAYERING"})
 
-        # Omni 1.2 + Veo 3.1 GA
+        # Omni 1.2 + Veo 3.1 GA & duration compatibility
         self.assertEqual(art_video.OMNI_SEQUENCE[0], "gemini-omni-1.2-flash")
         self.assertTrue(all("veo-3.0" not in m for m in art_video.VEO_SEQUENCE))
+        import types as pytypes  # noqa: PLC0415
+        v15 = pytypes.SimpleNamespace(veo=False, model=None, fast=False, duration=15)
+        chain15 = art_video.models(v15)
+        self.assertTrue(all(m.startswith("gemini-omni") for m in chain15))
+        with self.assertRaises(SystemExit):
+            art_video.models(pytypes.SimpleNamespace(veo=True, model=None, fast=False, duration=15))
 
-        # Lyria 4 / 3.5 / 3-clip routing
+        # Lyria 4 / 3.5 / 3-clip routing & request validation
         self.assertEqual(art_music.choose_model("auto", duration_s=60), "lyria-4")
         self.assertEqual(art_music.choose_model("auto", duration_s=60, has_image=True), "lyria-3.5")
         self.assertEqual(art_music.choose_model("auto", duration_s=15), "lyria-3-clip-preview")
         self.assertEqual(art_music.choose_model("auto", duration_s=20, has_ref=True), "lyria-4")
         self.assertEqual(art_music.choose_model("lyria-002", duration_s=60), "lyria-002")
+        self.assertIsNotNone(art_music.validate_request("lyria-002", backend="aistudio"))
+        self.assertIsNotNone(art_music.validate_request("lyria-002", has_ref=True))
+        self.assertIsNotNone(art_music.validate_request("lyria-3.5", has_image=True, edit_from="id-1"))
+        self.assertIsNotNone(art_music.validate_request("lyria-4", output_suffix=".ogg"))
+        self.assertIsNone(art_music.validate_request("lyria-4", duration_s=45, output_suffix=".wav"))
 
         # Live 1 & Vertex locations
         self.assertEqual(art_voice.LIVE_SEQUENCE[0], "gemini-live-1")
@@ -1632,6 +1651,7 @@ class CreativeStackV2Test(unittest.TestCase):
         vid_dir = str(ROOT / "skills/vidkit/scripts")
         if vid_dir not in sys.path:
             sys.path.insert(0, vid_dir)
+        import captions  # noqa: PLC0415
         import transcribe  # noqa: PLC0415
 
         words = [
@@ -1641,25 +1661,32 @@ class CreativeStackV2Test(unittest.TestCase):
         ]
         cues = transcribe.words_to_cues(words, max_len=42, max_gap=0.8)
         self.assertEqual(len(cues), 2)
-        self.assertEqual(cues[0]["text"], "[Speaker 1] Hello world")
-        self.assertEqual(cues[1]["text"], "[Speaker 2] Next")
-        # The cues must flow through vidlib's clamp and writers unchanged in
-        # shape, which is what --engine gemini does with them.
+        # Speaker stays separate metadata so spoken words align 1:1 in captions.py.
+        self.assertEqual(cues[0]["text"], "Hello world")
+        self.assertEqual(cues[0]["speaker"], "Speaker 1")
+        self.assertEqual(cues[1]["text"], "Next")
+        self.assertEqual(cues[1]["speaker"], "Speaker 2")
+
         import vidlib  # noqa: PLC0415
-        clamped = vidlib.clamp_cues(cues, 10.0)
+        clamped = transcribe._clamp_cues_with_meta(cues, 10.0)
         with tempfile.TemporaryDirectory() as tmp:
             vidlib.write_srt(Path(tmp) / "t.srt", clamped)
             vidlib.write_vtt(Path(tmp) / "t.vtt", clamped)
-            self.assertIn("[Speaker 1] Hello world", (Path(tmp) / "t.srt").read_text())
-            self.assertIn("[Speaker 2] Next", (Path(tmp) / "t.vtt").read_text())
-        payload = transcribe.words_to_whisper_json(words, cues)
-        # autocut.py --fillers must be able to read the Gemini JSON.
+            self.assertIn("Hello world", (Path(tmp) / "t.srt").read_text())
+            self.assertIn("Next", (Path(tmp) / "t.vtt").read_text())
+        payload = transcribe.words_to_whisper_json(words, clamped)
+        self.assertEqual(payload["transcription"][0]["speaker"], "Speaker 1")
+        # Both autocut.py --fillers and captions.py --words must align cleanly.
         with tempfile.TemporaryDirectory() as tmp:
             jf = Path(tmp) / "t.json"
             jf.write_text(json.dumps(payload), encoding="utf-8")
             timed = autocut.load_word_times(jf)
             self.assertEqual([w for _, _, w in timed], ["Hello", "world", "Next"])
             self.assertAlmostEqual(timed[-1][1], 2.4)
+            cap_words = captions.load_words(jf)
+            aligned = captions.time_words(clamped[0], cap_words)
+            self.assertEqual([(round(a, 2), round(b, 2), w) for a, b, w in aligned],
+                             [(0.0, 0.3, "Hello"), (0.35, 0.7, "world")])
         self.assertEqual(payload["engine"], "gemini-transcribe-1")
         self.assertEqual(len(payload["transcription"][0]["tokens"]), 2)
 
@@ -1678,6 +1705,17 @@ class CreativeStackV2Test(unittest.TestCase):
         with mock.patch.object(hostenv, "audio_separator_cmd", return_value=None), \
              mock.patch.object(hostenv, "demucs_cmd", return_value=None):
             self.assertEqual(karaoke.resolve_engine("auto"), "center-cut")
+
+        # Source names containing 'vocals' or 'instrumental' must not confuse stem matching.
+        stems = [
+            Path("/tmp/my_vocals_instrumental_cover_(Instrumental)_bs_roformer.wav"),
+            Path("/tmp/my_vocals_instrumental_cover_(Vocals)_bs_roformer.wav"),
+        ]
+        voc, inst = karaoke.match_roformer_stems(stems, "my_vocals_instrumental_cover")
+        self.assertEqual(voc, stems[1])
+        self.assertEqual(inst, stems[0])
+        self.assertTrue(karaoke._is_no_speech_output("", "gemini-transcribe-1 returned no transcript words."))
+        self.assertFalse(karaoke._is_no_speech_output("", "403 API key not configured"))
 
         chain = karaoke.studio_vocal_chain(bpm=100.0, reverb_amount=0.25)
         self.assertIn("highpass=f=95", chain)
@@ -1705,14 +1743,59 @@ class CreativeStackV2Test(unittest.TestCase):
         )
         self.assertIn('data-width="1080"', html_doc)
         self.assertIn('data-height="1920"', html_doc)
+        self.assertIn("window.__timelines", html_doc)
         self.assertIn("window.seek", html_doc)
         self.assertIn('data-depth="0.5"', html_doc)
 
+        # Scene duration fitting & safe staging + storyboard preservation
+        fitted = hf_bridge.fit_scenes_to_duration(
+            [{"id": "a", "duration": 5.0}, {"id": "b", "duration": 5.0}], 30.0)
+        self.assertAlmostEqual(sum(s["duration"] for s in fitted), 30.0, places=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "reel"
+            (proj / "assets").mkdir(parents=True)
+            already = proj / "assets" / "hero.png"
+            already.write_bytes(b"png")
+            # Reusing an already-staged asset must not raise SameFileError or double-copy.
+            self.assertEqual(hf_bridge.stage_asset(already, proj / "assets", "01"), "assets/hero.png")
+            # Reviewed storyboard.json must be preserved on cmd_init.
+            reviewed_sb = {
+                "version": 1, "title": "Reviewed Cut", "width": 1080, "height": 1920, "fps": 30,
+                "scenes": [{"id": "s1", "kind": "title", "heading": "Custom Hook", "duration": 12.5}],
+                "audio": [],
+            }
+            (proj / "storyboard.json").write_text(json.dumps(reviewed_sb), encoding="utf-8")
+            import types as pytypes  # noqa: PLC0415
+            init_args = pytypes.SimpleNamespace(
+                output=str(proj), title="Ignored Default", subtitle="", kicker="", cta="", url="",
+                format="9:16", fps=30, duration=None, hook_duration=3.5, shot_duration=4.0,
+                storyboard=None, overwrite_storyboard=False, media=[], audio=None, music=None,
+                brand=None, mode="dark",
+            )
+            hf_bridge.cmd_init(init_args)
+            self.assertIn("Custom Hook", (proj / "index.html").read_text(encoding="utf-8"))
+            self.assertIn('data-duration="12.500"', (proj / "index.html").read_text(encoding="utf-8"))
+
+        # Render3d frame list, scaffold, and capped FFmpeg command
         self.assertEqual(r3d_scene.parse_frame_list("90, 1, 30, 30"), [1, 30, 90])
+        ff_cmd = r3d_scene.build_render_ffmpeg_cmd(
+            "ffmpeg", "/tmp/frames", "hero", 30, 10, 49, "/tmp/hero.mp4")
+        idx = ff_cmd.index("-frames:v")
+        self.assertEqual(ff_cmd[idx + 1], "40")
+        with self.assertRaises(SystemExit):
+            r3d_scene.build_render_ffmpeg_cmd("ffmpeg", "/tmp/frames", "hero", 30, 50, 10, "/tmp/hero.mp4")
         with tempfile.TemporaryDirectory() as tmp:
             sc_dir = r3d_scene.scaffold_scene(Path(tmp) / "hero3d", width=1080, height=1920, frames=60)
             for fname in ("params.json", "world.py", "assets.py", "camera.py", "compositor.py", "main.py"):
                 self.assertTrue((sc_dir / fname).is_file(), f"missing {fname}")
+
+    def test_manifest_hyperframes_entry_uses_unscoped_package_and_check(self):
+        manifest = json.loads((ROOT / "packages/manifest.json").read_text(encoding="utf-8"))
+        hf = next(
+            p for g in manifest["groups"] for p in g["packages"] if p["id"] == "hyperframes"
+        )
+        self.assertEqual(hf["fallback"]["name"], "hyperframes")
+        self.assertEqual(hf.get("check"), "hyperframes --version")
 
     def test_review_studio_discovery_path_jail_and_feedback_parser(self):
         scripts_dir = str(ROOT / "scripts")
@@ -1733,6 +1816,7 @@ class CreativeStackV2Test(unittest.TestCase):
 
             info = review_studio.discover_project(proj)
             self.assertEqual(info["videos"], ["draft.mp4"])
+            self.assertIn("video_fps", info)
             self.assertEqual(info["audios"], ["voice.wav"])
             self.assertEqual(info["images"], ["assets/hero.png"])
             self.assertEqual(info["texts"], ["script.md"])
@@ -1757,7 +1841,6 @@ class CreativeStackV2Test(unittest.TestCase):
             summary = feedback.summarize_feedback(doc)
             self.assertIn("[fix-layout] `draft.mp4` (@4.20s, box=[100, 200, 300, 800])", summary)
             self.assertIn("[re-record-me] `voice.wav` (1.00s–3.50s)", summary)
-
 
 
 class ReviewSafetyTest(unittest.TestCase):
@@ -1843,6 +1926,38 @@ class ReviewSafetyTest(unittest.TestCase):
             self.assertIsNotNone(feedback._inside(root.resolve(), "frames/a.png"))
             self.assertEqual(feedback._safe_name("../../etc/evil", "note-1"), "etc-evil")
             self.assertEqual(feedback._safe_name("..", "note-1"), "note-1")
+
+    def test_extract_annotated_frames_skips_escape_and_rasterizes_svg(self):
+        if importlib.util.find_spec("PIL") is None:
+            self.skipTest("Pillow not installed in stdlib-only runner")
+        from PIL import Image  # noqa: PLC0415
+        sys.path.insert(0, str(ROOT / "skills/produce/scripts"))
+        feedback = self._load("skills/produce/scripts/feedback.py", "feedback_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "proj"
+            proj.mkdir()
+            (proj / "logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+            outside = Path(tmp) / "secret.png"
+            Image.new("RGB", (32, 32), (10, 20, 30)).save(outside)
+            out_dir = Path(tmp) / "crops"
+
+            def fake_raster(src, dst):
+                Image.new("RGB", (64, 64), (20, 30, 40)).save(dst)
+                return True
+
+            doc = {
+                "annotations": [
+                    {"id": "../escape", "asset": "../secret.png", "kind": "image", "box_2d": [100, 100, 500, 500]},
+                    {"id": "dup", "asset": "logo.svg", "kind": "image", "point": [500, 500]},
+                    {"id": "dup", "asset": "logo.svg", "kind": "image", "box_2d": [100, 100, 400, 400]},
+                ],
+                "script_edits": [],
+            }
+            with mock.patch.object(feedback, "_rasterize_svg", side_effect=fake_raster):
+                written = feedback.extract_annotated_frames(doc, proj, out_dir)
+            self.assertEqual(len(written), 2)
+            self.assertNotEqual(written[0].name, written[1].name)
+            self.assertTrue(all(p.parent == out_dir.resolve() for p in written))
 
 
 if __name__ == "__main__":

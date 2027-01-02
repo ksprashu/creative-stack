@@ -35,10 +35,11 @@
     .group-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 14px 0 6px; }
     .group-label:first-child { margin-top: 0; }
     .asset-item {
+      width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
       padding: 7px 10px; border-radius: 7px; font-size: 12px; cursor: pointer;
       display: flex; align-items: center; gap: 7px; color: var(--muted); word-break: break-all;
     }
-    .asset-item:hover { background: var(--panel-2); color: var(--text); }
+    .asset-item:hover, .asset-item:focus-visible { background: var(--panel-2); color: var(--text); outline: none; border-color: var(--accent); }
     .asset-item.active { background: rgba(76,141,255,0.18); color: #fff; border: 1px solid rgba(76,141,255,0.45); }
     section.stage { display: flex; flex-direction: column; min-height: 0; padding: 16px; gap: 12px; }
     .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -49,7 +50,8 @@
     }
     .media-wrap { position: relative; display: inline-flex; max-width: 100%; max-height: 100%; }
     .media-wrap video, .media-wrap img { display: block; max-width: 100%; max-height: calc(100vh - 260px); object-fit: contain; }
-    .media-wrap canvas.overlay { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+    .media-wrap canvas.overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .media-wrap canvas.overlay.markup-active { pointer-events: auto; cursor: crosshair; }
     .wave-stage { width: 100%; height: 100%; padding: 20px; display: flex; flex-direction: column; gap: 14px; justify-content: center; }
     canvas#waveCanvas { width: 100%; height: 220px; background: #0a0d14; border: 1px solid var(--border); border-radius: 10px; cursor: col-resize; }
     .text-stage { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 8px; padding: 14px; }
@@ -82,21 +84,22 @@
     </div>
     <div class="actions">
       <span id="saveStatus" class="status"></span>
-      <button id="copyPromptBtn">Copy Agent Prompt</button>
-      <button id="saveBtn" class="primary">Save Feedback (review_feedback.json)</button>
+      <button type="button" id="copyPromptBtn">Copy Agent Prompt</button>
+      <button type="button" id="saveBtn" class="primary">Save Feedback (review_feedback.json)</button>
     </div>
   </header>
   <main>
-    <aside id="assetList"></aside>
+    <aside id="assetList" aria-label="Project assets"></aside>
     <section class="stage">
       <div class="toolbar">
-        <button id="playBtn">Play / Pause</button>
-        <button id="prevFrameBtn">-1 Frame</button>
-        <button id="nextFrameBtn">+1 Frame</button>
+        <button type="button" id="playBtn">Play / Pause</button>
+        <button type="button" id="prevFrameBtn">-1 Frame</button>
+        <button type="button" id="nextFrameBtn">+1 Frame</button>
         <span id="timecode" class="timecode">00:00.000</span>
-        <button id="toolBoxBtn" class="active">Box Markup</button>
-        <button id="toolPinBtn">Pin Point</button>
-        <span class="hint">Space: play/pause · ←/→: step frame · Drag on frame or waveform to annotate</span>
+        <button type="button" id="toolPlayBtn" class="active">Controls / Scrub</button>
+        <button type="button" id="toolBoxBtn">Box Markup</button>
+        <button type="button" id="toolPinBtn">Pin Point</button>
+        <span class="hint">Space: play/pause · ←/→: step frame · Pick Box/Pin to annotate frames</span>
       </div>
       <div id="viewport" class="viewport"></div>
     </section>
@@ -116,7 +119,7 @@
           <option value="color">color (grade/contrast)</option>
         </select>
         <textarea id="commentInput" rows="3" placeholder="Describe the exact change you want Antigravity to make..."></textarea>
-        <button id="addNoteBtn" class="primary">Add Annotation</button>
+        <button type="button" id="addNoteBtn" class="primary">Add Annotation</button>
       </div>
       <div class="group-label" style="margin:0">Feedback Queue (<span id="noteCount">0</span>)</div>
       <div id="noteList" class="note-list"></div>
@@ -128,15 +131,22 @@
       project: null,
       activeKind: null,
       activePath: null,
-      tool: "box", // box | pin
+      tool: "play", // play | box | pin (on video, "play" lets native controls work)
       fps: 30,
-      draftShape: null, // {kind:"box"|"pin", box_2d:[ymin,xmin,ymax,xmax]} or {kind:"range", start, end}
+      activeVideoFps: null,
+      vfrStep: null,
+      lastFrameTime: null,
+      selectionSeq: 0,
+      cleanupAsset: null,
+      draftShape: null, // {kind:"box"|"pin", box_2d:[ymin,xmin,ymax,xmax], at} or {kind:"range", start, end}
       annotations: [],
       scriptEdits: [],
       textOriginal: "",
       videoEl: null,
       audioEl: null,
       waveBuffer: null,
+      wavePeaks: null,
+      wavePeaksWidth: 0,
       overlayCanvas: null,
     };
 
@@ -148,6 +158,29 @@
       return `${String(m).padStart(2, "0")}:${rem}`;
     };
 
+    function syncOverlayMode() {
+      const canvas = state.overlayCanvas;
+      if (!canvas) return;
+      // On still images (no native controls), allow box/pin markup immediately when Box/Pin is active;
+      // on video, enable overlay pointer capture only when Box/Pin markup mode is explicitly selected.
+      const markupOn = state.tool === "box" || state.tool === "pin";
+      canvas.classList.toggle("markup-active", markupOn);
+    }
+
+    function setTool(tool) {
+      state.tool = tool;
+      $("toolPlayBtn").classList.toggle("active", tool === "play");
+      $("toolBoxBtn").classList.toggle("active", tool === "box");
+      $("toolPinBtn").classList.toggle("active", tool === "pin");
+      syncOverlayMode();
+    }
+
+    function currentFrameStep() {
+      if (state.activeVideoFps && state.activeVideoFps > 0) return 1 / state.activeVideoFps;
+      if (state.vfrStep && state.vfrStep > 0) return state.vfrStep;
+      return 1 / (state.fps || 30);
+    }
+
     async function loadProject() {
       const res = await fetch("/api/project");
       state.project = await res.json();
@@ -155,7 +188,7 @@
       state.scriptEdits = state.project.feedback?.script_edits || [];
       state.fps = state.project.storyboard?.fps || 30;
       $("projectBadge").textContent = state.project.project;
-      renderAssetList();
+      renderAssetList(false);
       renderNotes();
       if (state.project.videos.length) selectAsset("video", state.project.videos[0]);
       else if (state.project.images.length) selectAsset("image", state.project.images[0]);
@@ -164,8 +197,9 @@
       else $("viewport").innerHTML = '<div class="hint">No media files found in this project folder yet.</div>';
     }
 
-    function renderAssetList() {
+    function renderAssetList(preserveFocus = true) {
       const el = $("assetList");
+      const hadFocus = preserveFocus && el.contains(document.activeElement);
       el.innerHTML = "";
       const groups = [
         ["Videos", "video", state.project.videos],
@@ -173,6 +207,7 @@
         ["Artwork & Keyframes", "image", state.project.images],
         ["Scripts & Captions", "text", state.project.texts],
       ];
+      let activeBtn = null;
       for (const [label, kind, items] of groups) {
         if (!items.length) continue;
         const h = document.createElement("div");
@@ -180,27 +215,61 @@
         h.textContent = `${label} (${items.length})`;
         el.appendChild(h);
         for (const path of items) {
-          const item = document.createElement("div");
-          item.className = "asset-item" + (state.activePath === path ? " active" : "");
+          const item = document.createElement("button");
+          item.type = "button";
+          const isActive = state.activePath === path;
+          item.className = "asset-item" + (isActive ? " active" : "");
+          if (isActive) {
+            item.setAttribute("aria-current", "true");
+            activeBtn = item;
+          }
           item.textContent = path;
           item.onclick = () => selectAsset(kind, path);
           el.appendChild(item);
         }
       }
+      if (hadFocus && activeBtn) activeBtn.focus();
     }
 
     async function selectAsset(kind, path) {
+      const seq = ++state.selectionSeq;
+      if (typeof state.cleanupAsset === "function") {
+        state.cleanupAsset();
+        state.cleanupAsset = null;
+      }
+
+      const cleanups = [];
+      const abortCtrl = new AbortController();
+      cleanups.push(() => abortCtrl.abort());
+      state.cleanupAsset = () => {
+        for (const fn of cleanups) {
+          try { fn(); } catch (_) {}
+        }
+      };
+
       state.activeKind = kind;
       state.activePath = path;
       state.draftShape = null;
       state.videoEl = null;
       state.audioEl = null;
-      renderAssetList();
+      state.overlayCanvas = null;
+      state.waveBuffer = null;
+      state.wavePeaks = null;
+      state.wavePeaksWidth = 0;
+      state.activeVideoFps = null;
+      state.vfrStep = null;
+      state.lastFrameTime = null;
+      // Default still images straight into box markup (no native controls to block),
+      // while videos keep controls accessible unless user picks Box/Pin.
+      if (kind === "image" && state.tool === "play") setTool("box");
+      renderAssetList(true);
       updateSelectionSummary();
       const vp = $("viewport");
       vp.innerHTML = "";
 
       if (kind === "video") {
+        const probedFps = state.project?.video_fps?.[path];
+        state.activeVideoFps = typeof probedFps === "number" && probedFps > 0 ? probedFps : null;
         const wrap = document.createElement("div");
         wrap.className = "media-wrap";
         const vid = document.createElement("video");
@@ -213,13 +282,29 @@
         vp.appendChild(wrap);
         state.videoEl = vid;
         state.overlayCanvas = canvas;
+        syncOverlayMode();
+
         vid.addEventListener("timeupdate", () => {
           $("timecode").textContent = fmt(vid.currentTime);
           drawOverlay();
         });
         vid.addEventListener("loadedmetadata", () => syncCanvasSize(vid, canvas));
-        window.addEventListener("resize", () => syncCanvasSize(vid, canvas));
-        attachSpatialMarkup(canvas, () => vid.currentTime);
+        if (typeof vid.requestVideoFrameCallback === "function") {
+          const onFrame = (_now, meta) => {
+            if (seq !== state.selectionSeq) return;
+            if (state.lastFrameTime != null) {
+              const dt = meta.mediaTime - state.lastFrameTime;
+              if (dt > 0.004 && dt < 0.25) state.vfrStep = dt;
+            }
+            state.lastFrameTime = meta.mediaTime;
+            vid.requestVideoFrameCallback(onFrame);
+          };
+          vid.requestVideoFrameCallback(onFrame);
+        }
+        const onResize = () => syncCanvasSize(vid, canvas);
+        window.addEventListener("resize", onResize);
+        cleanups.push(() => window.removeEventListener("resize", onResize));
+        cleanups.push(attachSpatialMarkup(canvas, () => vid.currentTime));
       } else if (kind === "image") {
         const wrap = document.createElement("div");
         wrap.className = "media-wrap";
@@ -230,8 +315,12 @@
         wrap.append(img, canvas);
         vp.appendChild(wrap);
         state.overlayCanvas = canvas;
+        syncOverlayMode();
         img.onload = () => syncCanvasSize(img, canvas);
-        attachSpatialMarkup(canvas, () => null);
+        const onResize = () => syncCanvasSize(img, canvas);
+        window.addEventListener("resize", onResize);
+        cleanups.push(() => window.removeEventListener("resize", onResize));
+        cleanups.push(attachSpatialMarkup(canvas, () => null));
       } else if (kind === "audio") {
         const box = document.createElement("div");
         box.className = "wave-stage";
@@ -248,10 +337,32 @@
           $("timecode").textContent = fmt(audio.currentTime);
           drawWaveform(canvas);
         });
-        await loadWaveform(audio.src, canvas);
-        attachWaveMarkup(canvas, audio);
+        const onResize = () => {
+          if (!state.waveBuffer) return;
+          canvas.width = canvas.clientWidth || 900;
+          canvas.height = 220;
+          state.wavePeaks = computeWaveformPeaks(state.waveBuffer, canvas.width);
+          state.wavePeaksWidth = canvas.width;
+          drawWaveform(canvas);
+        };
+        window.addEventListener("resize", onResize);
+        cleanups.push(() => window.removeEventListener("resize", onResize));
+        cleanups.push(attachWaveMarkup(canvas, audio));
+        await loadWaveform(audio.src, canvas, seq, abortCtrl.signal);
       } else if (kind === "text") {
-        const resp = await fetch("/api/text?path=" + encodeURIComponent(path));
+        let resp;
+        try {
+          resp = await fetch("/api/text?path=" + encodeURIComponent(path), { signal: abortCtrl.signal });
+        } catch (err) {
+          if (err?.name === "AbortError" || seq !== state.selectionSeq) return;
+          vp.innerHTML = "";
+          const el = document.createElement("div");
+          el.className = "hint";
+          el.textContent = `Could not load ${path}: ${err.message || "network error"}`;
+          vp.appendChild(el);
+          return;
+        }
+        if (seq !== state.selectionSeq) return;
         if (!resp.ok) {
           // Never open an empty editor for a file that failed to load: queuing
           // an edit from it would blank the file on --apply-script-edits.
@@ -263,6 +374,7 @@
           return;
         }
         const data = await resp.json();
+        if (seq !== state.selectionSeq) return;
         state.textOriginal = data.content || "";
         const wrap = document.createElement("div");
         wrap.className = "text-stage";
@@ -271,16 +383,23 @@
         const bar = document.createElement("div");
         bar.style.display = "flex"; bar.style.gap = "8px";
         const btn = document.createElement("button");
+        btn.type = "button";
         btn.className = "primary";
         btn.textContent = "Queue Script/Caption Edit";
         btn.onclick = () => {
+          const editId = nextNoteId();
           state.scriptEdits.push({
-            path, updated_content: ta.value,
+            id: editId,
+            path,
+            updated_content: ta.value,
             saved_at: new Date().toISOString(),
           });
           state.annotations.push({
-            id: nextNoteId(),
-            asset: path, kind: "text", tag: "change-text",
+            id: editId,
+            edit_id: editId,
+            asset: path,
+            kind: "text",
+            tag: "change-text",
             comment: `Updated script/caption text in ${path}`,
           });
           renderNotes();
@@ -303,11 +422,12 @@
       let dragging = false, sx = 0, sy = 0;
       const toNorm = (ev) => {
         const r = canvas.getBoundingClientRect();
-        const x = Math.max(0, Math.min(1000, Math.round(((ev.clientX - r.left) / r.width) * 1000)));
-        const y = Math.max(0, Math.min(1000, Math.round(((ev.clientY - r.top) / r.height) * 1000)));
+        const x = Math.max(0, Math.min(1000, Math.round(((ev.clientX - r.left) / Math.max(1, r.width)) * 1000)));
+        const y = Math.max(0, Math.min(1000, Math.round(((ev.clientY - r.top) / Math.max(1, r.height)) * 1000)));
         return [x, y];
       };
       canvas.onmousedown = (ev) => {
+        if (state.tool !== "box" && state.tool !== "pin") return;
         if (state.videoEl && !state.videoEl.paused) state.videoEl.pause();
         const [x, y] = toNorm(ev);
         if (state.tool === "pin") {
@@ -329,7 +449,9 @@
         updateSelectionSummary();
         drawOverlay();
       };
-      window.addEventListener("mouseup", () => { dragging = false; });
+      const onMouseUp = () => { dragging = false; };
+      window.addEventListener("mouseup", onMouseUp);
+      return () => window.removeEventListener("mouseup", onMouseUp);
     }
 
     function drawOverlay() {
@@ -366,13 +488,50 @@
       drawItem(state.draftShape, "#fbbf24", "draft");
     }
 
-    async function loadWaveform(url, canvas) {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const arr = await (await fetch(url)).arrayBuffer();
-      state.waveBuffer = await ctx.decodeAudioData(arr);
-      canvas.width = canvas.clientWidth || 900;
-      canvas.height = 220;
-      drawWaveform(canvas);
+    function computeWaveformPeaks(buffer, width) {
+      const w = Math.max(1, Math.round(width));
+      const data = buffer.getChannelData(0);
+      const step = Math.max(1, Math.floor(data.length / w));
+      const peaks = new Float32Array(w * 2);
+      for (let x = 0; x < w; x++) {
+        let min = 1, max = -1;
+        const base = x * step;
+        const limit = Math.min(data.length, base + step);
+        for (let i = base; i < limit; i++) {
+          const v = data[i];
+          if (v < min) min = v;
+          if (v > max) max = v;
+        }
+        if (limit === base) { min = 0; max = 0; }
+        peaks[x * 2] = min;
+        peaks[x * 2 + 1] = max;
+      }
+      return peaks;
+    }
+
+    async function loadWaveform(url, canvas, seq, signal) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      try {
+        const resp = await fetch(url, { signal });
+        if (!resp.ok || seq !== state.selectionSeq) return;
+        const arr = await resp.arrayBuffer();
+        if (seq !== state.selectionSeq) return;
+        const decoded = await ctx.decodeAudioData(arr);
+        if (seq !== state.selectionSeq) return;
+        state.waveBuffer = decoded;
+        canvas.width = canvas.clientWidth || 900;
+        canvas.height = 220;
+        state.wavePeaks = computeWaveformPeaks(decoded, canvas.width);
+        state.wavePeaksWidth = canvas.width;
+        drawWaveform(canvas);
+      } catch (err) {
+        if (err?.name !== "AbortError") {
+          $("saveStatus").textContent = "Waveform preview unavailable (audio playback still works)";
+        }
+      } finally {
+        ctx.close().catch(() => {});
+      }
     }
 
     function drawWaveform(canvas) {
@@ -380,16 +539,16 @@
       const ctx = canvas.getContext("2d");
       const w = canvas.width, h = canvas.height;
       ctx.clearRect(0, 0, w, h);
-      const data = state.waveBuffer.getChannelData(0);
-      const step = Math.max(1, Math.floor(data.length / w));
+      if (!state.wavePeaks || state.wavePeaksWidth !== w) {
+        state.wavePeaks = computeWaveformPeaks(state.waveBuffer, w);
+        state.wavePeaksWidth = w;
+      }
+      const peaks = state.wavePeaks;
       ctx.strokeStyle = "#4c8dff"; ctx.lineWidth = 1;
       ctx.beginPath();
       for (let x = 0; x < w; x++) {
-        let min = 1, max = -1;
-        for (let i = 0; i < step; i++) {
-          const v = data[x * step + i] || 0;
-          if (v < min) min = v; if (v > max) max = v;
-        }
+        const min = peaks[x * 2];
+        const max = peaks[x * 2 + 1];
         ctx.moveTo(x, (1 - max) * 0.5 * h);
         ctx.lineTo(x, (1 - min) * 0.5 * h);
       }
@@ -419,7 +578,7 @@
       const toSec = (ev) => {
         const r = canvas.getBoundingClientRect();
         const dur = state.waveBuffer?.duration || audio.duration || 1;
-        return Math.max(0, Math.min(dur, ((ev.clientX - r.left) / r.width) * dur));
+        return Math.max(0, Math.min(dur, ((ev.clientX - r.left) / Math.max(1, r.width)) * dur));
       };
       canvas.onmousedown = (ev) => {
         dragging = true; sSec = toSec(ev);
@@ -432,7 +591,9 @@
         updateSelectionSummary();
         drawWaveform(canvas);
       };
-      window.addEventListener("mouseup", () => { dragging = false; });
+      const onMouseUp = () => { dragging = false; };
+      window.addEventListener("mouseup", onMouseUp);
+      return () => window.removeEventListener("mouseup", onMouseUp);
     }
 
     function updateSelectionSummary() {
@@ -453,7 +614,8 @@
         tag: $("tagSelect").value,
         comment,
       };
-      if (state.videoEl) item.at = +state.videoEl.currentTime.toFixed(3);
+      if (state.draftShape?.at != null) item.at = +Number(state.draftShape.at).toFixed(3);
+      else if (state.videoEl) item.at = +state.videoEl.currentTime.toFixed(3);
       if (state.draftShape?.box_2d) item.box_2d = state.draftShape.box_2d;
       if (state.draftShape?.point) item.point = state.draftShape.point;
       if (state.draftShape?.kind === "range") { item.start = state.draftShape.start; item.end = state.draftShape.end; }
@@ -467,8 +629,11 @@
     };
 
     function nextNoteId() {
-      // Unique even after notes are removed: one past the highest used number.
-      const used = state.annotations.map((n) => parseInt(String(n.id || "").replace(/^note-/, ""), 10) || 0);
+      // Unique even after notes/edits are removed: one past the highest used number.
+      const used = [
+        ...state.annotations.map((n) => parseInt(String(n.id || "").replace(/^note-/, ""), 10) || 0),
+        ...state.scriptEdits.map((ed) => parseInt(String(ed.id || "").replace(/^note-/, ""), 10) || 0),
+      ];
       return "note-" + (Math.max(0, ...used) + 1);
     }
 
@@ -500,8 +665,19 @@
           if (state.audioEl && n.start != null) { state.audioEl.currentTime = n.start; }
         };
         const del = document.createElement("button");
+        del.type = "button";
         del.textContent = "Remove"; del.style.alignSelf = "flex-end";
-        del.onclick = (e) => { e.stopPropagation(); state.annotations.splice(idx, 1); renderNotes(); drawOverlay(); };
+        del.onclick = (e) => {
+          e.stopPropagation();
+          const [removed] = state.annotations.splice(idx, 1);
+          const linkedEditId = removed?.edit_id || (removed?.kind === "text" ? removed.id : null);
+          if (linkedEditId) {
+            state.scriptEdits = state.scriptEdits.filter((ed) => ed.id !== linkedEditId);
+          }
+          renderNotes();
+          drawOverlay();
+          if ($("waveCanvas")) drawWaveform($("waveCanvas"));
+        };
         card.appendChild(del);
         list.appendChild(card);
       });
@@ -538,13 +714,21 @@
       $("saveStatus").textContent = "Copied summary prompt to clipboard";
     };
 
-    $("toolBoxBtn").onclick = () => { state.tool = "box"; $("toolBoxBtn").classList.add("active"); $("toolPinBtn").classList.remove("active"); };
-    $("toolPinBtn").onclick = () => { state.tool = "pin"; $("toolPinBtn").classList.add("active"); $("toolBoxBtn").classList.remove("active"); };
+    $("toolPlayBtn").onclick = () => setTool("play");
+    $("toolBoxBtn").onclick = () => setTool("box");
+    $("toolPinBtn").onclick = () => setTool("pin");
     $("playBtn").onclick = () => { const m = state.videoEl || state.audioEl; if (m) m.paused ? m.play() : m.pause(); };
-    $("prevFrameBtn").onclick = () => { if (state.videoEl) { state.videoEl.pause(); state.videoEl.currentTime = Math.max(0, state.videoEl.currentTime - 1 / state.fps); } };
-    $("nextFrameBtn").onclick = () => { if (state.videoEl) { state.videoEl.pause(); state.videoEl.currentTime += 1 / state.fps; } };
+    $("prevFrameBtn").onclick = () => { if (state.videoEl) { state.videoEl.pause(); state.videoEl.currentTime = Math.max(0, state.videoEl.currentTime - currentFrameStep()); } };
+    $("nextFrameBtn").onclick = () => { if (state.videoEl) { state.videoEl.pause(); state.videoEl.currentTime += currentFrameStep(); } };
     window.addEventListener("keydown", (e) => {
-      if (["TEXTAREA", "INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
+      const active = document.activeElement;
+      if (active && (
+        ["TEXTAREA", "INPUT", "SELECT", "BUTTON", "A", "VIDEO", "AUDIO"].includes(active.tagName)
+        || active.isContentEditable
+        || active.getAttribute?.("role") === "button"
+      )) {
+        return;
+      }
       if (e.code === "Space") { e.preventDefault(); $("playBtn").click(); }
       if (e.code === "ArrowLeft") { e.preventDefault(); $("prevFrameBtn").click(); }
       if (e.code === "ArrowRight") { e.preventDefault(); $("nextFrameBtn").click(); }

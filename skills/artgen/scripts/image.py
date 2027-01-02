@@ -67,10 +67,13 @@ def chain(primary, has_references, nb3_only=False):
     tuned for multi-reference grounding and will cheerfully ignore the
     references rather than fail, which is the worst of both outcomes.
     Tasks exclusive to Nano Banana 3 (`--transparent`, `--decompose`, `--svg`,
-    `--upscale`, `8K`) pin `gemini-nano-banana-3`.
+    `--upscale`, `8K`) pin `gemini-nano-banana-3` and reject older models.
     """
     if nb3_only:
-        return G.chain_for(primary, NANO_BANANA_3_ONLY)
+        if primary and primary not in NANO_BANANA_3_ONLY:
+            G.die(f"--transparent/--decompose/--svg/--upscale/8K require "
+                  f"{NANO_BANANA_3_ONLY[0]}, got --model {primary}")
+        return list(NANO_BANANA_3_ONLY)
     models = G.chain_for(primary, MODEL_SEQUENCE)
     if has_references:
         models = [m for m in models if "flash-lite" not in m]
@@ -123,6 +126,20 @@ def _all_media_outputs(response):
     return outputs
 
 
+def validate_mode_outputs(outputs, svg=False, decompose=False):
+    """Ensure model outputs satisfy the requested specialized mode."""
+    if svg:
+        if not any(m == "image/svg+xml" for m, _ in outputs):
+            return None
+        return outputs
+    if decompose:
+        rasters = [(m, b) for m, b in outputs if m != "image/svg+xml"]
+        if len(rasters) < 2:
+            return None
+        return rasters
+    return outputs or None
+
+
 def build_image_config_kwargs(aspect, size, transparent=False, task=None):
     """Build ImageConfig kwargs cleanly (pure function, unit-tested)."""
     kwargs = {"aspect_ratio": aspect, "image_size": size}
@@ -164,6 +181,7 @@ def generate(prompt, references, aspect, size, prefer, primary, seed,
         task = "LAYER_DECOMPOSITION"
 
     nb3_only = bool(transparent or decompose or svg or upscale or size == "8K")
+    model_chain = chain(primary, bool(refs), nb3_only=nb3_only)
     img_kwargs = build_image_config_kwargs(aspect, size, transparent=transparent, task=task)
 
     def call(client, model):
@@ -174,11 +192,16 @@ def generate(prompt, references, aspect, size, prefer, primary, seed,
             model=model, contents=[prompt, *refs], config=config)
         if decompose or svg:
             outputs = _all_media_outputs(response)
-            return outputs or None
+            validated = validate_mode_outputs(outputs, svg=svg, decompose=decompose)
+            if not validated:
+                expected = "an SVG payload" if svg else "at least 2 raster layers"
+                G.warn(f"{model} did not return {expected}")
+                return None
+            return validated
         data = _image_bytes(response)
         return [("image/png", data)] if data else None
 
-    return G.attempt(chain(primary, bool(refs), nb3_only=nb3_only), call, prefer=prefer)
+    return G.attempt(model_chain, call, prefer=prefer)
 
 
 def verify(prompt, data, model, prefer):
@@ -268,6 +291,9 @@ def main():
             G.die(f"no such reference image: {path}")
     if (args.decompose or args.upscale) and not args.reference:
         G.die("--decompose and --upscale require at least one --reference image")
+    nb3_only = bool(args.transparent or args.decompose or args.svg
+                    or args.upscale or args.size == "8K")
+    chain(args.model, bool(args.reference), nb3_only=nb3_only)
     G.backends(args.backend)
 
     primary = args.model

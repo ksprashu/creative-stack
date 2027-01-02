@@ -57,14 +57,7 @@ marking up the rough cut in the Editorial Review Studio).
    python3 ../vidkit/scripts/transcribe.py -i out/reel/voice.wav -o out/reel/voice --engine gemini
    ```
 
-4. **Visuals, Motion & Procedural 3D — pick the best engine per shot:**
-   * **2D / UI / Mixed-Media / WebGL Motion (default):** Scaffold and compose in Apache-2.0
-     **HyperFrames** (`hf_bridge.py` + `hyperframes catalog` 450+ editable blocks):
-     ```bash
-     python3 scripts/hf_bridge.py init -o out/reel --format 9:16 \
-       --title "Ship in 90 Seconds" --media raw/demo.mp4 --media raw/hero.png \
-       --audio out/reel/voice.wav --music out/reel/music.wav
-     ```
+4. **Visual Assets & Procedural 3D — prepare shots before composing:**
    * **2.5D Parallax Layers & Transparent Assets (Nano Banana 3):**
      ```bash
      python3 ../artgen/scripts/image.py -p "split into foreground, midground, backdrop" \
@@ -80,7 +73,7 @@ marking up the rough cut in the Editorial Review Studio).
      ```
    * **AI Video B-Roll Gaps:** `../artgen/scripts/video.py` (`gemini-omni-1.2-flash` up to 15s / 4K or `--veo` for Veo 3.1 exact frame lock).
 
-5. **Music, Beat-Sync & Procedural SFX:**
+5. **Music, Beat-Sync, Procedural SFX & Audio Master:**
    ```bash
    # Full-length 48kHz stereo track in one call (Lyria 4):
    python3 ../artgen/scripts/music.py -p "modern electronic launch beat, crisp percussion, 118 bpm" \
@@ -92,13 +85,18 @@ marking up the rough cut in the Editorial Review Studio).
    # Synthesize transition whooshes, risers, impacts & UI clicks from a JSON cue sheet:
    python3 ../sound/scripts/foley.py cues -i out/reel/cues.json -o out/reel/sfx.wav --duration 45
 
-   # Master voice + ducked music + SFX to -14 LUFS:
+   # Master voice + ducked music + SFX into one -14 LUFS track before composing:
    python3 ../sound/scripts/mix.py -v out/reel/voice.wav -m out/reel/music.wav \
      -s out/reel/sfx.wav@0 -o out/reel/master-audio.wav --duck 14
    ```
 
-6. **Render Draft + Automated Visual QA Contact Sheet:**
+6. **Compose in HyperFrames + Render Draft & Visual QA Contact Sheet:**
+   Scaffold the Apache-2.0 **HyperFrames** composition (preserving any reviewed `storyboard.json`
+   and using `master-audio.wav` as the sole mastered audio track), then check and render:
    ```bash
+   python3 scripts/hf_bridge.py init -o out/reel --format 9:16 \
+     --title "Ship in 90 Seconds" --media raw/demo.mp4 --media raw/hero.png \
+     --audio out/reel/master-audio.wav
    python3 scripts/hf_bridge.py render -p out/reel -o out/reel/draft.mp4 \
      --contact-sheet out/reel/qa-sheet.png
    ```
@@ -134,18 +132,20 @@ mkdir -p out/launch-reel
 python3 ../artgen/scripts/voice.py -i out/launch-reel/script.md \
   -o out/launch-reel/voice.wav --voice Charon --style "confident, crisp"
 
-# 2. Generate 45s soundtrack (Lyria 4) + beat grid + transition whooshes
+# 2. Generate 45s soundtrack (Lyria 4) + beat grid + transition whooshes, then master audio
 python3 ../artgen/scripts/music.py -p "upbeat minimal tech pulse, warm synths, 120 bpm" \
   --duration 45 -o out/launch-reel/music.wav
 python3 ../sound/scripts/foley.py beats -i out/launch-reel/music.wav -o out/launch-reel/beats.json
 python3 ../sound/scripts/foley.py sfx whoosh -o out/launch-reel/whoosh.wav --duration 0.55
+python3 ../sound/scripts/mix.py -v out/launch-reel/voice.wav -m out/launch-reel/music.wav \
+  -s out/launch-reel/whoosh.wav@3.5 -o out/launch-reel/master-audio.wav --duck 14
 
-# 3. Scaffold HyperFrames 9:16 project with brand tokens & local media
+# 3. Scaffold HyperFrames 9:16 project with brand tokens, local media & mastered audio
 python3 scripts/hf_bridge.py init -o out/launch-reel --format 9:16 \
   --title "Meet Creative Stack v2" --subtitle "100% code-driven reels & films" \
   --cta "Try it in Antigravity" --url "github.com/ksprashu/creative-stack" \
   --media raw/clip1.mp4 --media raw/shot1.png --media raw/clip2.mp4 \
-  --audio out/launch-reel/voice.wav --music out/launch-reel/music.wav
+  --audio out/launch-reel/master-audio.wav
 
 # 4. Check, render draft + QA sheet, then open Editorial Review Studio
 python3 scripts/hf_bridge.py render -p out/launch-reel -o out/launch-reel/draft.mp4 \

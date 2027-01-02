@@ -55,6 +55,15 @@ CLIP_SECONDS = 32.7
 CROSSFADE = 2.0
 
 
+SUPPORTED_CODECS = {
+    ".wav": ["-c:a", "pcm_s24le"],
+    ".flac": ["-c:a", "flac"],
+    ".mp3": ["-c:a", "libmp3lame", "-b:a", "192k"],
+    ".m4a": ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
+    ".opus": ["-c:a", "libopus", "-b:a", "128k"],
+}
+
+
 def choose_model(requested=None, duration_s=None, has_image=False, has_ref=False, edit_from=None):
     """Select the optimal Lyria model for the request (pure function, unit-tested)."""
     if requested and requested != "auto":
@@ -66,6 +75,37 @@ def choose_model(requested=None, duration_s=None, has_image=False, has_ref=False
     if duration_s is not None and duration_s <= 30.0:
         return LYRIA_CLIP
     return LYRIA_4
+
+
+def validate_request(model, backend="auto", duration_s=None, has_image=False,
+                     has_ref=False, edit_from=None, output_suffix=None):
+    """Validate model/option compatibility before making any paid API request.
+
+    Returns an error string if invalid, or None if valid.
+    """
+    if output_suffix is not None and output_suffix.lower() not in SUPPORTED_CODECS:
+        return (f"unsupported audio format '{output_suffix}'. Use one of: "
+                f"{', '.join(sorted(SUPPORTED_CODECS))}")
+    if duration_s is not None and duration_s <= 0:
+        return f"--duration must be positive, got {duration_s}"
+    if has_image and (has_ref or edit_from):
+        return ("--image (Lyria 3.5) cannot be combined with --ref or --edit-from "
+                "(Lyria 4 only)")
+    if model == LYRIA_LEGACY:
+        if backend == "aistudio":
+            return f"{LYRIA_LEGACY} is Vertex-only and cannot run with --backend aistudio"
+        if has_image or has_ref or edit_from:
+            return f"{LYRIA_LEGACY} does not support --image, --ref, or --edit-from"
+    elif model == LYRIA_4:
+        if has_image:
+            return f"{LYRIA_4} does not support --image; use {LYRIA_35} or --model auto"
+    elif model == LYRIA_35:
+        if has_ref or edit_from:
+            return f"{LYRIA_35} does not support --ref or --edit-from; use {LYRIA_4}"
+    elif model == LYRIA_CLIP:
+        if has_image or has_ref or edit_from:
+            return f"{LYRIA_CLIP} does not support --image, --ref, or --edit-from"
+    return None
 
 
 def ffmpeg():
@@ -209,17 +249,12 @@ def stitch(clips, target_seconds, dst):
 
 def encode(src, dst):
     """Copy or transcode the WAV to whatever the caller asked for."""
-    codec = {".wav": ["-c:a", "pcm_s24le"],
-             ".flac": ["-c:a", "flac"],
-             ".mp3": ["-c:a", "libmp3lame", "-b:a", "192k"],
-             ".m4a": ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
-             ".opus": ["-c:a", "libopus", "-b:a", "128k"]}
     suffix = dst.suffix.lower()
-    if suffix not in codec:
+    if suffix not in SUPPORTED_CODECS:
         G.die(f"unsupported audio format '{suffix}'. Use one of: "
-              f"{', '.join(sorted(codec))}")
+              f"{', '.join(sorted(SUPPORTED_CODECS))}")
     subprocess.run([ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin",
-                    "-y", "-i", str(src), "-ar", "48000", *codec[suffix],
+                    "-y", "-i", str(src), "-ar", "48000", *SUPPORTED_CODECS[suffix],
                     str(dst)], check=True)
 
 
@@ -250,9 +285,15 @@ def main():
         if p and not Path(p).is_file():
             G.die(f"{label} not found: {p}")
 
-    out = G.prepare(args.output)
     model = choose_model(args.model, args.duration, bool(args.image),
                          bool(args.ref), args.edit_from)
+    err = validate_request(
+        model, backend=args.backend, duration_s=args.duration,
+        has_image=bool(args.image), has_ref=bool(args.ref),
+        edit_from=args.edit_from, output_suffix=Path(args.output).suffix)
+    if err:
+        G.die(err)
+    out = G.prepare(args.output)
 
     staging = Path(tempfile.mkdtemp(prefix="cs-lyria-"))
     try:

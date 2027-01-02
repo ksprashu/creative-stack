@@ -319,8 +319,17 @@ def cmd_preview(args):
         B.die(f"missing {scene_dir / 'main.py'}")
     frames = parse_frame_list(args.frames)
     params = load_params(scene_dir, args.set)
-    out_dir = Path(args.out_dir) if args.out_dir else Path(tempfile.mkdtemp(prefix="cs-scene-prev-"))
-    cleanup = args.out_dir is None
+    if args.out_dir:
+        out_dir = Path(args.out_dir).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cleanup = False
+    elif args.contact_sheet:
+        out_dir = Path(tempfile.mkdtemp(prefix="cs-scene-prev-"))
+        cleanup = True
+    else:
+        out_dir = scene_dir / "preview"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cleanup = False
     try:
         job = {
             "scene_dir": str(scene_dir),
@@ -350,6 +359,31 @@ def cmd_preview(args):
             shutil.rmtree(out_dir, ignore_errors=True)
 
 
+def build_render_ffmpeg_cmd(ffmpeg, frames_dir, stem, fps, frame_start, frame_end,
+                            dst, transparent=False):
+    """Build the FFmpeg command to assemble rendered frames, capped to exact frame count."""
+    frame_count = frame_end - frame_start + 1
+    if frame_count <= 0:
+        B.die(f"--end ({frame_end}) must be >= --start ({frame_start})")
+    pattern = str(Path(frames_dir) / f"{stem}_%04d.png")
+    dst_path = Path(dst)
+    if dst_path.suffix.lower() == ".mov" and transparent:
+        enc = ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-vendor", "apl0"]
+    elif dst_path.suffix.lower() == ".webm" and transparent:
+        enc = ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "26", "-pix_fmt", "yuva420p"]
+    else:
+        enc = ["-vf", "scale=out_range=tv:out_color_matrix=bt709",
+               "-color_range", "tv", "-colorspace", "bt709",
+               "-color_primaries", "bt709", "-color_trc", "bt709",
+               "-c:v", "libx264", "-preset", "medium", "-crf", "16",
+               "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+    return [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-framerate", str(fps), "-start_number", str(frame_start),
+        "-i", pattern, "-frames:v", str(frame_count), *enc, str(dst_path),
+    ]
+
+
 def cmd_render(args):
     scene_dir = Path(args.scene).resolve()
     if not (scene_dir / "main.py").is_file():
@@ -360,6 +394,8 @@ def cmd_render(args):
     fps = int(args.fps or params.get("fps", 30))
     frame_start = int(args.start or 1)
     frame_end = int(args.end or params.get("frames", 90))
+    if frame_end < frame_start:
+        B.die(f"--end ({frame_end}) must be >= --start ({frame_start})")
 
     staging = Path(tempfile.mkdtemp(prefix="cs-scene-render-"))
     frames_dir = dst.parent / f"{dst.stem}-frames" if args.keep_frames else staging
@@ -384,22 +420,10 @@ def cmd_render(args):
         run_blender_scene(job, verbose=args.verbose)
 
         ffmpeg = hostenv.ffmpeg_bin("ffmpeg") or B.die(hostenv.ffmpeg_install_hint())
-        pattern = str(frames_dir / f"{dst.stem}_%04d.png")
-        if dst.suffix.lower() == ".mov" and args.transparent:
-            enc = ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-vendor", "apl0"]
-        elif dst.suffix.lower() == ".webm" and args.transparent:
-            enc = ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "26", "-pix_fmt", "yuva420p"]
-        else:
-            enc = ["-vf", "scale=out_range=tv:out_color_matrix=bt709",
-                   "-color_range", "tv", "-colorspace", "bt709",
-                   "-color_primaries", "bt709", "-color_trc", "bt709",
-                   "-c:v", "libx264", "-preset", "medium", "-crf", "16",
-                   "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
-        subprocess.run([
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-            "-framerate", str(fps), "-start_number", str(frame_start),
-            "-i", pattern, *enc, str(dst),
-        ], check=True)
+        cmd = build_render_ffmpeg_cmd(
+            ffmpeg, frames_dir, dst.stem, fps, frame_start, frame_end,
+            dst, transparent=args.transparent)
+        subprocess.run(cmd, check=True)
         B.report(dst, f"{frame_end - frame_start + 1} frames @{fps}fps")
         return 0
     finally:

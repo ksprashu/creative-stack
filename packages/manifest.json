@@ -550,9 +550,10 @@
           "debian": null,
           "fallback": {
             "kind": "npm",
-            "name": "@heygen-com/hyperframes"
+            "name": "hyperframes"
           },
-          "note": "Apache-2.0 HTML/CSS/GSAP/Three.js programmatic video engine (local CLI + FFmpeg, no account required)"
+          "check": "hyperframes --version",
+          "note": "Apache-2.0 HTML/CSS/GSAP/Three.js programmatic video engine (local CLI + FFmpeg, requires Node >= 22.19, no account required)"
         }
       ]
     },

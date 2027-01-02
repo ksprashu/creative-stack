@@ -36,7 +36,6 @@ whooshes directly onto downbeats in your music track.
 import argparse
 import json
 import math
-import struct
 import sys
 import wave
 from pathlib import Path
@@ -67,20 +66,20 @@ def write_wav_stereo(path, stereo, rate=RATE):
     if peak > 0.98:
         arr = arr * (0.95 / peak)
     clipped = np.clip(arr, -1.0, 1.0)
-    # 24-bit signed little-endian PCM (3 bytes per sample)
-    ints = np.round(clipped * 8388607.0).astype(np.int32).reshape(-1)
-    raw = bytearray(len(ints) * 3)
-    for i, val in enumerate(ints.tolist()):
-        b = struct.pack("<i", val)
-        j = i * 3
-        raw[j:j + 3] = b[:3]
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(out), "wb") as wf:
-        wf.setnchannels(2)
-        wf.setsampwidth(3)
-        wf.setframerate(int(rate))
-        wf.writeframes(bytes(raw))
+    try:
+        import soundfile as sf  # noqa: PLC0415
+        sf.write(str(out), clipped, int(rate), subtype="PCM_24", format="WAV")
+    except ImportError:
+        # Vectorized little-endian 24-bit PCM fallback (no per-sample Python loop)
+        ints = np.round(clipped * 8388607.0).astype("<i4").reshape(-1)
+        raw = ints.view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
+        with wave.open(str(out), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(3)
+            wf.setframerate(int(rate))
+            wf.writeframes(raw)
     return out
 
 

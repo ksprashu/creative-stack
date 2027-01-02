@@ -51,10 +51,49 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}
 TEXT_EXTS = {".srt", ".vtt", ".md", ".txt"}
 
 
+def _probe_video_fps(path):
+    """Return constant frame rate (float) via ffprobe, or None if unavailable/VFR."""
+    import shutil
+    import subprocess
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import hostenv  # noqa: PLC0415
+    ffprobe = hostenv.ffmpeg_bin("ffprobe") or shutil.which("ffprobe")
+    if not ffprobe:
+        return None
+    try:
+        out = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=avg_frame_rate,r_frame_rate",
+             "-of", "default=nw=1:nk=1", str(path)],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        lines = [ln.strip() for ln in (out.stdout or "").splitlines() if ln.strip()]
+        if not lines:
+            return None
+
+        def _parse_rate(raw):
+            if "/" in raw:
+                num, den = raw.split("/", 1)
+                d = float(den)
+                return float(num) / d if d > 0 else None
+            return float(raw)
+
+        rates = [r for r in (_parse_rate(ln) for ln in lines) if r and 1.0 <= r <= 240.0]
+        if not rates:
+            return None
+        # If avg_frame_rate and r_frame_rate diverge significantly, treat as VFR (None).
+        if len(rates) >= 2 and abs(rates[0] - rates[1]) / max(rates[0], rates[1]) > 0.05:
+            return None
+        return round(rates[0], 4)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def discover_project(project_dir):
     """Scan `project_dir` and return categorized relative asset paths + metadata."""
     root = Path(project_dir).resolve()
     videos, audios, images, texts = [], [], [], []
+    video_fps = {}
     for p in sorted(root.rglob("*")):
         if not p.is_file():
             continue
@@ -64,6 +103,9 @@ def discover_project(project_dir):
         ext = p.suffix.lower()
         if ext in VIDEO_EXTS:
             videos.append(rel)
+            fps = _probe_video_fps(p)
+            if fps is not None:
+                video_fps[rel] = fps
         elif ext in AUDIO_EXTS:
             audios.append(rel)
         elif ext in IMAGE_EXTS:
@@ -85,6 +127,7 @@ def discover_project(project_dir):
     return {
         "project": root.name,
         "videos": videos,
+        "video_fps": video_fps,
         "audios": audios,
         "images": images,
         "texts": texts,

@@ -135,9 +135,20 @@ def strip_audio(path):
     silent.replace(path)
 
 
+OMNI_DURATION_RANGE = (3, 15)
+VEO_DURATION_RANGE = (4, 8)
+
+
+def _supports_duration(model, duration_s):
+    lo, hi = (OMNI_DURATION_RANGE if model.startswith("gemini-omni")
+              else VEO_DURATION_RANGE)
+    return lo <= duration_s <= hi
+
+
 def generate(args, prompt):
     """One clip: Omni 1.2 in a single call, or a Veo 3.1 operation polled."""
     _, types = G.load_genai()
+    chain = models(args)
 
     source_image = None
     if args.image:
@@ -155,21 +166,22 @@ def generate(args, prompt):
         last_frame = types.Image(image_bytes=Path(args.end_image).read_bytes(),
                                  mime_type=mime)
 
-    veo_duration = min(max(args.duration, 4), 8)
-    cfg_kwargs = {
-        "number_of_videos": 1,
-        "aspect_ratio": args.ar,
-        "resolution": args.resolution,
-        "duration_seconds": veo_duration,
-        "generate_audio": not args.no_audio,
-    }
-    if args.negative:
-        cfg_kwargs["negative_prompt"] = args.negative
-    if args.seed is not None:
-        cfg_kwargs["seed"] = args.seed
-    if last_frame is not None:
-        cfg_kwargs["last_frame"] = last_frame
-    config = types.GenerateVideosConfig(**cfg_kwargs)
+    veo_config = None
+    if any(not m.startswith("gemini-omni") for m in chain):
+        cfg_kwargs = {
+            "number_of_videos": 1,
+            "aspect_ratio": args.ar,
+            "resolution": args.resolution,
+            "duration_seconds": args.duration,
+            "generate_audio": not args.no_audio,
+        }
+        if args.negative:
+            cfg_kwargs["negative_prompt"] = args.negative
+        if args.seed is not None:
+            cfg_kwargs["seed"] = args.seed
+        if last_frame is not None:
+            cfg_kwargs["last_frame"] = last_frame
+        veo_config = types.GenerateVideosConfig(**cfg_kwargs)
 
     def call(client, model):
         if model.startswith("gemini-omni"):
@@ -178,7 +190,7 @@ def generate(args, prompt):
             model=model,
             source=types.GenerateVideosSource(prompt=prompt,
                                               image=source_image),
-            config=config)
+            config=veo_config)
         started = time.time()
         while not operation.done:
             if time.time() - started > args.timeout:
@@ -204,17 +216,32 @@ def generate(args, prompt):
             return None
         return clips[0].video.video_bytes
 
-    return G.attempt(models(args), call, prefer=args.backend, retries=0)
+    return G.attempt(chain, call, prefer=args.backend, retries=0)
 
 
 def models(args):
     sequence = VEO_SEQUENCE if args.veo else MODEL_SEQUENCE
     if args.model:
-        return G.chain_for(args.model, sequence)
-    if args.fast:
+        if not _supports_duration(args.model, args.duration):
+            lo, hi = (OMNI_DURATION_RANGE if args.model.startswith("gemini-omni")
+                      else VEO_DURATION_RANGE)
+            G.die(f"{args.model} supports {lo}-{hi}s clips, got --duration {args.duration}")
+        candidates = G.chain_for(args.model, sequence)
+    elif args.fast:
         head = ([] if args.veo else OMNI_SEQUENCE) + FAST_FIRST
-        return head + [m for m in sequence if m not in head]
-    return list(sequence)
+        candidates = head + [m for m in sequence if m not in head]
+    else:
+        candidates = list(sequence)
+
+    compatible = [m for m in candidates if _supports_duration(m, args.duration)]
+    if not compatible:
+        if args.veo:
+            lo, hi = VEO_DURATION_RANGE
+            G.die(f"--veo supports {lo}-{hi}s clips, got --duration {args.duration}")
+        lo, hi = OMNI_DURATION_RANGE
+        G.die(f"no video model supports --duration {args.duration}s "
+              f"(Omni 1.2: {lo}-{hi}s, Veo 3.1: {VEO_DURATION_RANGE[0]}-{VEO_DURATION_RANGE[1]}s)")
+    return compatible
 
 
 def main():
@@ -254,6 +281,8 @@ def main():
     for label, p in (("--image", args.image), ("--end-image", args.end_image)):
         if p and not Path(p).is_file():
             G.die(f"{label} not found: {p}")
+    # Validate model/duration compatibility before opening backends or preparing output.
+    models(args)
     G.backends(args.backend)
 
     prompt = G.apply_brand(args.prompt, args.brand, args.scheme, args.style)

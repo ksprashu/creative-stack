@@ -15,7 +15,7 @@
 
 """Bridge between Creative Stack (brand tokens, storyboard, assets) and HyperFrames.
 
-HyperFrames (`@heygen-com/hyperframes`, Apache-2.0) renders plain HTML/CSS/JS/GSAP/
+HyperFrames (`hyperframes`, Apache-2.0) renders plain HTML/CSS/JS/GSAP/
 Three.js compositions into deterministic MP4/WebM via headless Chrome + FFmpeg,
 completely locally with no account required.
 
@@ -23,15 +23,15 @@ This script:
   1. Emits `brand.css` from `brand/tokens.json` so every HyperFrames composition
      inherits the active brand palette, typography, gradients, and safe margins.
   2. Scaffolds a ready-to-render HyperFrames project (`init`) from a Production
-     Charter (`charter.json`) and optional list of local images, video shorts,
-     audio tracks, and Nano Banana 3 parallax layers — supporting `9:16` reels,
-     `16:9` long-form videos, and `1:1` social cuts.
+     Charter (`charter.json`), an optional reviewed `storyboard.json`, and local
+     images, video shorts, audio tracks, and Nano Banana 3 parallax layers —
+     supporting `9:16` reels, `16:9` long-form videos, and `1:1` social cuts.
   3. Runs `hyperframes check`, `hyperframes render` (with telemetry disabled and
      optional `--start`/`--end` partial re-renders), and generates a labeled
      multi-frame contact sheet PNG for visual QA critique.
 
     python3 hf_bridge.py init -o out/my-reel --format 9:16 --title "Ship in 90s" \\
-      --media clip1.mp4 --media hero.png --audio voice.wav --music bed.wav
+      --media clip1.mp4 --media hero.png --audio out/my-reel/master-audio.wav
     python3 hf_bridge.py brand-css -o out/my-reel/brand.css --mode dark
     python3 hf_bridge.py render -p out/my-reel -o out/my-reel/draft.mp4 --contact-sheet out/my-reel/qa.png
 """
@@ -121,6 +121,61 @@ def media_kind(path):
     return "asset"
 
 
+def probe_duration(path):
+    """Return media duration in seconds via ffprobe, or None if unavailable."""
+    ffprobe = hostenv.ffmpeg_bin("ffprobe") or shutil.which("ffprobe")
+    if not ffprobe:
+        return None
+    try:
+        out = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", str(path)],
+            capture_output=True, text=True, check=False,
+        )
+        val = float((out.stdout or "").strip())
+        return val if val > 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def stage_asset(src_path, assets_dir, prefix):
+    """Copy `src_path` into `assets_dir` without clobbering or raising SameFileError.
+
+    Files already inside `assets_dir` are reused in place; external files get
+    a deterministic prefix (`01-`, `voice-`, etc.) so same-named inputs from
+    different directories remain distinct.
+    """
+    resolved_assets = Path(assets_dir).resolve()
+    resolved_src = Path(src_path).expanduser().resolve()
+    if not resolved_src.is_file():
+        die(f"asset file not found: {resolved_src}")
+    try:
+        rel_existing = resolved_src.relative_to(resolved_assets)
+        return f"assets/{rel_existing.as_posix()}"
+    except ValueError:
+        pass
+    dest = (resolved_assets / f"{prefix}-{resolved_src.name}").resolve()
+    if dest != resolved_src:
+        shutil.copy2(resolved_src, dest)
+    return f"assets/{dest.name}"
+
+
+def fit_scenes_to_duration(scenes, target_duration):
+    """Scale scene durations proportionally if `target_duration` exceeds them."""
+    if not scenes or not target_duration:
+        return scenes
+    total = sum(float(s.get("duration", 4.0)) for s in scenes)
+    if total <= 0 or target_duration <= total + 0.1:
+        return scenes
+    scale = target_duration / total
+    out = []
+    for s in scenes:
+        copy = dict(s)
+        copy["duration"] = round(float(s.get("duration", 4.0)) * scale, 3)
+        out.append(copy)
+    return out
+
+
 def build_composition_html(title, subtitle, width, height, fps, scenes,
                            audio_tracks=None):
     """Build a deterministic, seekable HyperFrames `index.html` composition."""
@@ -203,6 +258,7 @@ def build_composition_html(title, subtitle, width, height, fps, scenes,
       padding: var(--cs-safe-margin);
       background: var(--cs-bg);
     }}
+    .cs-scene:first-of-type {{ opacity: 1; }}
     .cs-card {{
       max-width: 82%; text-align: left;
       background: linear-gradient(135deg, rgba(255,255,255,0.06), rgba(255,255,255,0.02));
@@ -245,55 +301,105 @@ def build_composition_html(title, subtitle, width, height, fps, scenes,
 {chr(10).join(audio_tags)}
   </div>
   <script>
-    // Deterministic seek(t) driver — compatible with both HyperFrames & Playwright.
-    window.__csScenes = Array.from(document.querySelectorAll(".cs-scene")).map((el) => ({{
-      el,
-      start: parseFloat(el.dataset.start || "0"),
-      duration: parseFloat(el.dataset.duration || "4"),
-    }}));
-    window.seek = async function (t) {{
-      const pending = [];
-      for (const s of window.__csScenes) {{
-        const local = t - s.start;
-        const active = local >= 0 && local < s.duration;
-        const fade = 0.35;
-        let alpha = 0;
-        if (active) {{
-          alpha = Math.min(1, local / fade, (s.duration - local) / fade);
-        }}
-        s.el.style.opacity = alpha.toFixed(4);
-        const p = Math.max(0, Math.min(1, local / Math.max(0.001, s.duration)));
-        const kb = s.el.querySelector(".cs-kenburns");
-        if (kb) {{
-          const scale = 1.0 + 0.08 * p;
-          const tx = (p - 0.5) * -2.5;
-          kb.style.transform = `scale(${{scale.toFixed(4)}}) translateX(${{tx.toFixed(2)}}%)`;
-        }}
-        for (const layer of s.el.querySelectorAll(".cs-layer")) {{
-          const depth = parseFloat(layer.dataset.depth || "0.5");
-          const scale = 1.02 + depth * 0.08 * p;
-          const ty = (p - 0.5) * depth * -18;
-          layer.style.transform = `scale(${{scale.toFixed(4)}}) translateY(${{ty.toFixed(2)}}px)`;
-        }}
-        const vid = s.el.querySelector("video");
-        if (vid && active && Number.isFinite(vid.duration) && vid.duration > 0) {{
-          const want = Math.min(vid.duration - 0.04, Math.max(0, local));
-          if (Math.abs(vid.currentTime - want) > 1e-3) {{
-            // Media seeking is asynchronous: wait for the decoded frame so a
-            // frame-by-frame capture doesn't screenshot the previous one.
-            pending.push(new Promise((resolve) => {{
-              const done = () => {{ vid.removeEventListener("seeked", done); resolve(); }};
-              vid.addEventListener("seeked", done);
-              setTimeout(done, 2000);
-            }}));
-            vid.currentTime = want;
+    // Deterministic HyperFrames timeline registry + seek(t) driver.
+    (function () {{
+      const rootEl = document.getElementById("root");
+      const totalDuration = parseFloat(rootEl.dataset.duration || "{total_dur:.3f}");
+      const scenes = Array.from(document.querySelectorAll(".cs-scene")).map((el, index) => ({{
+        el,
+        index,
+        start: parseFloat(el.dataset.start || "0"),
+        duration: parseFloat(el.dataset.duration || "4"),
+      }}));
+      window.__csScenes = scenes;
+
+      let currentTime = 0;
+      let isPaused = true;
+
+      function applyFrame(t) {{
+        currentTime = Math.max(0, Math.min(totalDuration, Number(t) || 0));
+        const pending = [];
+        const lastIndex = scenes.length - 1;
+        for (const s of scenes) {{
+          const local = currentTime - s.start;
+          const isLast = s.index === lastIndex;
+          const active = local >= 0 && (local < s.duration || (isLast && local <= s.duration));
+          const fade = Math.min(0.35, s.duration * 0.25);
+          let alpha = 0;
+          if (active) {{
+            const fadeIn = s.index === 0 ? 1 : Math.min(1, local / Math.max(0.001, fade));
+            const fadeOut = isLast ? 1 : Math.min(1, (s.duration - local) / Math.max(0.001, fade));
+            alpha = Math.max(0, Math.min(1, fadeIn, fadeOut));
+          }}
+          s.el.style.opacity = alpha.toFixed(4);
+          const p = Math.max(0, Math.min(1, local / Math.max(0.001, s.duration)));
+          const kb = s.el.querySelector(".cs-kenburns");
+          if (kb) {{
+            const scale = 1.0 + 0.08 * p;
+            const tx = (p - 0.5) * -2.5;
+            kb.style.transform = `scale(${{scale.toFixed(4)}}) translateX(${{tx.toFixed(2)}}%)`;
+          }}
+          for (const layer of s.el.querySelectorAll(".cs-layer")) {{
+            const depth = parseFloat(layer.dataset.depth || "0.5");
+            const scale = 1.02 + depth * 0.08 * p;
+            const ty = (p - 0.5) * depth * -18;
+            layer.style.transform = `scale(${{scale.toFixed(4)}}) translateY(${{ty.toFixed(2)}}px)`;
+          }}
+          const vid = s.el.querySelector("video");
+          if (vid && active && Number.isFinite(vid.duration) && vid.duration > 0) {{
+            const want = Math.min(vid.duration - 0.04, Math.max(0, local));
+            if (Math.abs(vid.currentTime - want) > 1e-3) {{
+              // Media seeking is asynchronous: wait for the decoded frame so a
+              // frame-by-frame capture doesn't screenshot the previous one.
+              pending.push(new Promise((resolve) => {{
+                const done = () => {{ vid.removeEventListener("seeked", done); resolve(); }};
+                vid.addEventListener("seeked", done);
+                setTimeout(done, 2000);
+              }}));
+              vid.currentTime = want;
+            }}
           }}
         }}
+        return pending;
       }}
-      await Promise.all(pending);
-    }};
-    window.__hfSeek = window.seek;
-    window.seek(0);
+
+      // Paused timeline registered on window.__timelines["main"] per HyperFrames lint contract.
+      const mainTimeline = {{
+        duration: () => totalDuration,
+        totalDuration: () => totalDuration,
+        paused: (val) => {{
+          if (typeof val === "boolean") {{ isPaused = val; return mainTimeline; }}
+          return isPaused;
+        }},
+        pause: () => {{ isPaused = true; return mainTimeline; }},
+        play: () => {{ isPaused = false; return mainTimeline; }},
+        time: (t) => {{
+          if (t === undefined) return currentTime;
+          applyFrame(t);
+          return mainTimeline;
+        }},
+        seek: (t) => {{
+          applyFrame(t);
+          return mainTimeline;
+        }},
+        progress: (p) => {{
+          if (p === undefined) return totalDuration > 0 ? currentTime / totalDuration : 0;
+          applyFrame(p * totalDuration);
+          return mainTimeline;
+        }},
+      }};
+
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines.main = mainTimeline;
+
+      window.seek = async function (t) {{
+        const pending = applyFrame(t);
+        if (pending.length) await Promise.all(pending);
+      }};
+      window.__hfSeek = window.seek;
+      mainTimeline.pause();
+      mainTimeline.seek(0);
+    }})();
   </script>
 </body>
 </html>
@@ -338,6 +444,43 @@ def cmd_brand_css(args):
     return 0
 
 
+def _load_existing_storyboard(sb_path, project_dir, assets_dir):
+    """Load a reviewed storyboard.json and ensure any referenced media is staged."""
+    data = json.loads(sb_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("scenes"), list) or not data["scenes"]:
+        return None
+    scenes = []
+    for idx, scene in enumerate(data["scenes"], 1):
+        if not isinstance(scene, dict):
+            continue
+        item = dict(scene)
+        src = item.get("src")
+        if src:
+            cand = (project_dir / src) if not Path(src).is_absolute() else Path(src)
+            if cand.is_file():
+                item["src"] = stage_asset(cand, assets_dir, f"{idx:02d}")
+        if isinstance(item.get("layers"), list):
+            staged_layers = []
+            for li, layer in enumerate(item["layers"], 1):
+                cand = (project_dir / layer) if not Path(layer).is_absolute() else Path(layer)
+                if cand.is_file():
+                    staged_layers.append(stage_asset(cand, assets_dir, f"{idx:02d}-l{li:02d}"))
+                else:
+                    staged_layers.append(layer)
+            item["layers"] = staged_layers
+        scenes.append(item)
+    audio = []
+    for tr in data.get("audio") or []:
+        if not isinstance(tr, dict) or not tr.get("src"):
+            continue
+        item = dict(tr)
+        cand = (project_dir / item["src"]) if not Path(item["src"]).is_absolute() else Path(item["src"])
+        if cand.is_file():
+            item["src"] = stage_asset(cand, assets_dir, item.get("role", "audio"))
+        audio.append(item)
+    return data, scenes, audio
+
+
 def cmd_init(args):
     project_dir = Path(args.output)
     assets_dir = project_dir / "assets"
@@ -347,88 +490,105 @@ def cmd_init(args):
     (project_dir / "brand.css").write_text(
         brand_css_text(args.brand, args.mode), encoding="utf-8")
 
-    scenes = []
-    scenes.append({
-        "id": "hook",
-        "kind": "title",
-        "kicker": args.kicker or "CREATIVE STACK",
-        "heading": args.title,
-        "body": args.subtitle or "",
-        "duration": args.hook_duration,
-    })
-
-    for idx, media in enumerate(args.media or [], 1):
-        src_path = Path(media).expanduser().resolve()
-        if not src_path.is_file():
-            die(f"media file not found: {src_path}")
-        # Prefix with the shot number so same-named clips from different
-        # folders don't overwrite each other in assets/.
-        dest = assets_dir / f"{idx:02d}-{src_path.name}"
-        if dest != src_path:
-            shutil.copy2(src_path, dest)
-        kind = media_kind(dest)
-        scenes.append({
-            "id": f"shot-{idx:02d}",
-            "kind": kind,
-            "src": f"assets/{dest.name}",
-            "heading": "",
-            "duration": args.shot_duration,
-        })
-
-    if args.cta:
-        scenes.append({
-            "id": "outro",
-            "kind": "title",
-            "kicker": "NEXT STEP",
-            "heading": args.cta,
-            "body": args.url or "",
-            "duration": 3.5,
-        })
+    sb_path = Path(args.storyboard) if args.storyboard else (project_dir / "storyboard.json")
+    preserved_sb = None
+    if sb_path.is_file() and not args.overwrite_storyboard:
+        preserved_sb = _load_existing_storyboard(sb_path, project_dir, assets_dir)
 
     audio_tracks = []
+    audio_durations = []
     for role, path_arg, vol in (("voice", args.audio, 1.0), ("music", args.music, 0.25)):
         if path_arg:
-            src_path = Path(path_arg).expanduser().resolve()
-            if not src_path.is_file():
-                die(f"{role} file not found: {src_path}")
-            dest = assets_dir / f"{role}-{src_path.name}"
-            if dest != src_path:
-                shutil.copy2(src_path, dest)
-            audio_tracks.append({"role": role, "src": f"assets/{dest.name}",
+            staged = stage_asset(path_arg, assets_dir, role)
+            audio_tracks.append({"role": role, "src": staged,
                                  "start": 0.0, "volume": vol})
+            dur = probe_duration(project_dir / staged)
+            if dur:
+                audio_durations.append(dur)
+
+    if preserved_sb is not None:
+        sb_data, scenes, existing_audio = preserved_sb
+        if not audio_tracks and existing_audio:
+            audio_tracks = existing_audio
+        width = int(sb_data.get("width", width))
+        height = int(sb_data.get("height", height))
+        fps = int(sb_data.get("fps", args.fps))
+        title = sb_data.get("title") or args.title
+        subtitle = sb_data.get("subtitle", args.subtitle)
+    else:
+        fps = args.fps
+        title = args.title
+        subtitle = args.subtitle
+        scenes = [{
+            "id": "hook",
+            "kind": "title",
+            "kicker": args.kicker or "CREATIVE STACK",
+            "heading": title,
+            "body": subtitle or "",
+            "duration": args.hook_duration,
+        }]
+
+        for idx, media in enumerate(args.media or [], 1):
+            staged = stage_asset(media, assets_dir, f"{idx:02d}")
+            kind = media_kind(staged)
+            scenes.append({
+                "id": f"shot-{idx:02d}",
+                "kind": kind,
+                "src": staged,
+                "heading": "",
+                "duration": args.shot_duration,
+            })
+
+        if args.cta:
+            scenes.append({
+                "id": "outro",
+                "kind": "title",
+                "kicker": "NEXT STEP",
+                "heading": args.cta,
+                "body": args.url or "",
+                "duration": 3.5,
+            })
+
+        target_dur = args.duration or (max(audio_durations) if audio_durations else None)
+        scenes = fit_scenes_to_duration(scenes, target_dur)
 
     html_text = build_composition_html(
-        args.title, args.subtitle, width, height, args.fps, scenes, audio_tracks)
+        title, subtitle, width, height, fps, scenes, audio_tracks)
     (project_dir / "index.html").write_text(html_text, encoding="utf-8")
 
-    plan = {
-        "version": 1,
-        "engine": "hyperframes",
-        "title": args.title,
-        "format": args.format,
-        "width": width,
-        "height": height,
-        "fps": args.fps,
-        "mode": args.mode,
-        "brand": args.brand or "default",
-        "scenes": scenes,
-        "audio": audio_tracks,
-    }
-    (project_dir / "storyboard.json").write_text(
-        json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    if preserved_sb is None or args.storyboard:
+        plan = {
+            "version": 1,
+            "engine": "hyperframes",
+            "title": title,
+            "format": args.format,
+            "width": width,
+            "height": height,
+            "fps": fps,
+            "mode": args.mode,
+            "brand": args.brand or "default",
+            "scenes": scenes,
+            "audio": audio_tracks,
+        }
+        (project_dir / "storyboard.json").write_text(
+            json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+
     (project_dir / "hyperframes.json").write_text(
         json.dumps({
             "entry": "index.html",
             "width": width,
             "height": height,
-            "fps": args.fps,
+            "fps": fps,
             "telemetry": False,
         }, indent=2) + "\n",
         encoding="utf-8",
     )
 
+    total_dur = round(sum(float(s.get("duration", 4.0)) for s in scenes), 2)
     print(f"✓ Scaffolded HyperFrames project → {project_dir}")
-    print(f"  format: {args.format} ({width}x{height} @{args.fps}fps), {len(scenes)} scene(s)")
+    print(f"  format: {args.format} ({width}x{height} @{fps}fps), {len(scenes)} scene(s), {total_dur}s")
+    if preserved_sb is not None:
+        print(f"  storyboard: preserved from {sb_path}")
     print(f"  Next: hyperframes check {project_dir} && python3 hf_bridge.py render -p {project_dir} -o {project_dir}/draft.mp4")
     return 0
 
@@ -439,7 +599,9 @@ def cmd_render(args):
     out.parent.mkdir(parents=True, exist_ok=True)
     hf = hostenv.which("hyperframes")
     if not hf:
-        die("hyperframes CLI not found. Install via: npm install --global @heygen-com/hyperframes")
+        die("hyperframes CLI not found. Install via the Creative Stack installer:\n"
+            f"  python3 {REPO_ROOT}/scripts/packages.py --install --group video\n"
+            "  (or: npm install --global hyperframes, requires Node >= 22.19)")
 
     if not args.skip_check:
         check = subprocess.run([hf, "check", str(project_dir)], env=hf_env(),
@@ -454,8 +616,8 @@ def cmd_render(args):
         cmd += ["--start", str(args.start)]
     if args.end is not None:
         cmd += ["--end", str(args.end)]
-    if args.motion_blur:
-        cmd += ["--page-motion-blur"]
+    if args.no_motion_blur:
+        cmd += ["--page-motion-blur", "off"]
     subprocess.run(cmd, env=hf_env(), check=True)
     print(f"✓ rendered {out}")
 
@@ -485,12 +647,18 @@ def main():
     p_init.add_argument("--url", default="")
     p_init.add_argument("--format", default="9:16", choices=sorted(FORMATS))
     p_init.add_argument("--fps", type=int, default=30)
+    p_init.add_argument("--duration", type=float, default=None,
+                        help="minimum total duration in seconds (default: covers attached audio)")
     p_init.add_argument("--hook-duration", type=float, default=3.5)
     p_init.add_argument("--shot-duration", type=float, default=4.0)
+    p_init.add_argument("--storyboard", default=None,
+                        help="existing storyboard.json to preserve and compile")
+    p_init.add_argument("--overwrite-storyboard", action="store_true",
+                        help="replace an existing storyboard.json with freshly scaffolded defaults")
     p_init.add_argument("--media", action="append", default=[],
                         help="image or video clip to add as a scene (repeatable)")
-    p_init.add_argument("--audio", help="voiceover audio file")
-    p_init.add_argument("--music", help="music bed file")
+    p_init.add_argument("--audio", help="mastered audio track (or voiceover WAV)")
+    p_init.add_argument("--music", help="optional separate music bed file")
     p_init.add_argument("--brand", default=None)
     p_init.add_argument("--mode", default="dark", choices=["dark", "light"])
     p_init.set_defaults(func=cmd_init)
@@ -500,7 +668,8 @@ def main():
     p_ren.add_argument("-o", "--output", required=True)
     p_ren.add_argument("--start", type=float, help="partial re-render start time (s)")
     p_ren.add_argument("--end", type=float, help="partial re-render end time (s)")
-    p_ren.add_argument("--motion-blur", action="store_true")
+    p_ren.add_argument("--no-motion-blur", action="store_true",
+                       help="pass --page-motion-blur off to HyperFrames render")
     p_ren.add_argument("--skip-check", action="store_true")
     p_ren.add_argument("--contact-sheet", help="write a 3x2 labeled keyframe PNG for QA")
     p_ren.set_defaults(func=cmd_render)

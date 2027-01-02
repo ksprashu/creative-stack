@@ -90,9 +90,29 @@ INLINE_LIMIT = 18 * 1024 * 1024
 
 
 def words_to_cues(words, max_len=42, max_gap=0.8):
-    """Group word-level `(start, end, word, speaker)` items into caption cues."""
+    """Group word-level `(start, end, word, speaker)` items into caption cues.
+
+    Speaker labels are stored on `cue["speaker"]` rather than prepended to
+    `cue["text"]` so spoken-word count stays 1:1 with timed tokens for
+    `captions.py --words` karaoke/highlight alignment. Each cue also retains
+    its exact `words` span so `words_to_whisper_json()` serializes in one pass.
+    """
     cues = []
     buf = []
+
+    def flush():
+        if not buf:
+            return
+        cue = {
+            "start": buf[0]["start"],
+            "end": buf[-1]["end"],
+            "text": " ".join(x["word"] for x in buf),
+            "words": list(buf),
+        }
+        if buf[0].get("speaker"):
+            cue["speaker"] = buf[0]["speaker"]
+        cues.append(cue)
+
     for item in words:
         w = str(item.get("word") or item.get("text") or "").strip()
         if not w:
@@ -105,28 +125,50 @@ def words_to_cues(words, max_len=42, max_gap=0.8):
             gap = start - buf[-1]["end"]
             spk_change = spk is not None and spk != buf[-1].get("speaker")
             if spk_change or gap > max_gap or (max_len and len(cur_text) + 1 + len(w) > max_len):
-                prefix = f"[{buf[0]['speaker']}] " if buf[0].get("speaker") else ""
-                cues.append({"start": buf[0]["start"], "end": buf[-1]["end"],
-                             "text": prefix + " ".join(x["word"] for x in buf)})
+                flush()
                 buf = []
         buf.append({"start": start, "end": end, "word": w, "speaker": spk})
-    if buf:
-        prefix = f"[{buf[0]['speaker']}] " if buf[0].get("speaker") else ""
-        cues.append({"start": buf[0]["start"], "end": buf[-1]["end"],
-                     "text": prefix + " ".join(x["word"] for x in buf)})
+    flush()
     return cues
 
 
+def _clamp_cues_with_meta(raw_cues, duration_s, min_len=0.2):
+    """Clamp cues to `[0, duration_s]` via vidlib while preserving `speaker` and `words`."""
+    out = []
+    for cue in raw_cues:
+        clamped = clamp_cues([cue], duration_s, min_len=min_len)
+        if not clamped:
+            continue
+        item = dict(clamped[0])
+        if cue.get("speaker"):
+            item["speaker"] = cue["speaker"]
+        if cue.get("words") is not None:
+            item["words"] = cue["words"]
+        out.append(item)
+    return out
+
+
 def words_to_whisper_json(words, cues):
-    """Emit a whisper.cpp `-ojf` compatible JSON payload so captions.py --words works."""
+    """Emit a whisper.cpp `-ojf` compatible JSON payload in a single O(N) pass."""
     transcription = []
+    cursor = 0
+    total_words = len(words)
     for cue in cues:
         start, end, text = cue["start"], cue["end"], cue["text"]
-        seg_words = [
-            w for w in words
-            if float(w.get("start", 0.0)) >= start - 0.02
-            and float(w.get("end", 0.0)) <= end + 0.02
-        ]
+        if cue.get("words") is not None:
+            seg_words = cue["words"]
+        else:
+            # Single-pass monotonic partition when caller passes plain cues without spans.
+            while cursor < total_words and float(words[cursor].get("end", 0.0)) <= start - 0.02:
+                cursor += 1
+            seg_words = []
+            while cursor < total_words:
+                w = words[cursor]
+                w_start = float(w.get("start", 0.0))
+                if w_start > end + 0.02:
+                    break
+                seg_words.append(w)
+                cursor += 1
         tokens = [
             {
                 "text": " " + str(w.get("word") or w.get("text") or "").strip(),
@@ -140,11 +182,14 @@ def words_to_whisper_json(words, cues):
             }
             for w in seg_words
         ]
-        transcription.append({
+        seg = {
             "offsets": {"from": int(round(start * 1000)), "to": int(round(end * 1000))},
             "text": text,
             "tokens": tokens,
-        })
+        }
+        if cue.get("speaker"):
+            seg["speaker"] = cue["speaker"]
+        transcription.append(seg)
     return {"engine": GEMINI_TRANSCRIBE_MODEL, "words": words, "transcription": transcription}
 
 
@@ -245,14 +290,18 @@ def transcribe_gemini(wav_path, duration_s, args, out_prefix):
             except Exception:  # noqa: BLE001 - best effort; files expire anyway
                 pass
     words = data.get("words") or []
-    cues = clamp_cues(words_to_cues(words, max_len=args.max_len or 42), duration_s)
+    raw_cues = words_to_cues(words, max_len=args.max_len or 42)
+    cues = _clamp_cues_with_meta(raw_cues, duration_s)
     if not cues:
         die(f"{used} returned no transcript words.")
     srt = out_prefix.with_suffix(".srt")
     write_srt(srt, cues)
     write_vtt(out_prefix.with_suffix(".vtt"), cues)
-    out_prefix.with_suffix(".txt").write_text(
-        "\n".join(cue["text"] for cue in cues) + "\n", encoding="utf-8")
+    txt_lines = [
+        (f"[{cue['speaker']}] {cue['text']}" if cue.get("speaker") else cue["text"])
+        for cue in cues
+    ]
+    out_prefix.with_suffix(".txt").write_text("\n".join(txt_lines) + "\n", encoding="utf-8")
     out_prefix.with_suffix(".json").write_text(
         json.dumps(words_to_whisper_json(words, cues), indent=2) + "\n",
         encoding="utf-8")
