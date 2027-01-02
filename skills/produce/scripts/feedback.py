@@ -189,6 +189,31 @@ def extract_annotated_frames(doc, project_dir, out_dir):
     return written
 
 
+def apply_script_edits(doc, root):
+    """Apply validated inline script edits inside `root`, skipping malformed entries."""
+    root = Path(root).resolve()
+    applied = []
+    for idx, ed in enumerate(doc.get("script_edits") or [], 1):
+        if not isinstance(ed, dict) or not isinstance(ed.get("path"), str):
+            print(f"! skipped edit {idx}: malformed edit record", file=sys.stderr)
+            continue
+        if "updated_content" not in ed or not isinstance(ed.get("updated_content"), str):
+            print(f"! skipped edit {idx} ({ed.get('path')!r}): missing string 'updated_content'",
+                  file=sys.stderr)
+            continue
+        target = _inside(root, ed["path"])
+        if (target is None or target.suffix.lower() not in EDITABLE_EXTS
+                or not target.is_file()
+                or any(part.startswith(".") for part in target.relative_to(root).parts)):
+            print(f"! skipped edit to {ed.get('path')!r}: not an existing reviewable text file in the project",
+                  file=sys.stderr)
+            continue
+        target.write_text(ed["updated_content"], encoding="utf-8")
+        applied.append(target)
+        print(f"✓ applied inline text edit → {target.relative_to(root)}")
+    return applied
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -203,16 +228,7 @@ def main():
     print(summarize_feedback(doc))
 
     if args.apply_script_edits and doc["script_edits"]:
-        root = fb_path.parent.resolve()
-        for ed in doc["script_edits"]:
-            target = _inside(root, ed.get("path", ""))
-            if (target is None or target.suffix.lower() not in EDITABLE_EXTS
-                    or any(part.startswith(".") for part in target.relative_to(root).parts)):
-                print(f"! skipped edit to {ed.get('path')!r}: not a reviewable text file in the project",
-                      file=sys.stderr)
-                continue
-            target.write_text(ed.get("updated_content", ""), encoding="utf-8")
-            print(f"✓ applied inline text edit → {target.relative_to(root)}")
+        apply_script_edits(doc, fb_path.parent)
 
     if args.extract_frames:
         frames = extract_annotated_frames(doc, fb_path.parent, args.extract_frames)

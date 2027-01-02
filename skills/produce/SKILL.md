@@ -152,10 +152,13 @@ python3 scripts/hf_bridge.py render -p out/launch-reel -o out/launch-reel/draft.
   --contact-sheet out/launch-reel/qa-sheet.png
 python3 ../../scripts/review_studio.py --project out/launch-reel --port 8765 --open
 
-# 5. After user saves feedback, inspect crops & apply edits, then master final cut
+# 5. After user saves feedback, inspect crops & apply edits, re-render final cut, then publish
 python3 scripts/feedback.py -i out/launch-reel/review_feedback.json \
   --extract-frames out/launch-reel/qa-crops --apply-script-edits
-python3 ../vidkit/scripts/publish.py -i out/launch-reel/draft.mp4 -o out/launch-reel/publish
+# Update index.html / media / audio per the feedback checklist, then render a fresh cut:
+python3 scripts/hf_bridge.py render -p out/launch-reel -o out/launch-reel/final.mp4 \
+  --contact-sheet out/launch-reel/final-qa.png
+python3 ../vidkit/scripts/publish.py -i out/launch-reel/final.mp4 -o out/launch-reel/publish
 ```
 
 ---

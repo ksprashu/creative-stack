@@ -197,6 +197,7 @@ def build_camera(scene, params, target=(0.0, 0.0, 1.1)):
         cam_data.dof.focus_distance = direction.length
         cam.keyframe_insert(data_path="location", frame=f)
         cam.keyframe_insert(data_path="rotation_euler", frame=f)
+        cam_data.dof.keyframe_insert(data_path="focus_distance", frame=f)
     return cam
 ''', encoding="utf-8")
 

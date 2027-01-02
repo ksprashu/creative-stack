@@ -262,12 +262,13 @@ def main():
     ap.add_argument("--size", default="2K", choices=SIZES)
     ap.add_argument("--transparent", action="store_true",
                     help="native RGBA transparency (Nano Banana 3)")
-    ap.add_argument("--decompose", action="store_true",
-                    help="split image into 3-6 full-canvas RGBA layers for parallax (Nano Banana 3)")
-    ap.add_argument("--svg", action="store_true",
-                    help="generate self-contained editable layered SVG + PNG preview (Nano Banana 3)")
-    ap.add_argument("--upscale", action="store_true",
-                    help="upsample reference image to --size (2K/4K/8K, Nano Banana 3)")
+    task_group = ap.add_mutually_exclusive_group()
+    task_group.add_argument("--decompose", action="store_true",
+                            help="split image into 3-6 full-canvas RGBA layers for parallax (Nano Banana 3)")
+    task_group.add_argument("--svg", action="store_true",
+                            help="generate self-contained editable layered SVG + PNG preview (Nano Banana 3)")
+    task_group.add_argument("--upscale", action="store_true",
+                            help="upsample reference image to --size (2K/4K/8K, Nano Banana 3)")
     ap.add_argument("--count", "-n", type=int, default=1,
                     help="how many variations to generate")
     ap.add_argument("--seed", type=int,

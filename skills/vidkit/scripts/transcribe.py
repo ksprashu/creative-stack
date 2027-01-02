@@ -193,6 +193,9 @@ def words_to_whisper_json(words, cues):
     return {"engine": GEMINI_TRANSCRIBE_MODEL, "words": words, "transcription": transcription}
 
 
+FILE_POLL_TIMEOUT = 300.0
+
+
 def transcribe_gemini(wav_path, duration_s, args, out_prefix):
     """Transcribe via Gemini Transcribe 1 (`gemini-transcribe-1`) with word timings."""
     sys.path.insert(0, str(REPO_ROOT / "skills/artgen/scripts"))
@@ -200,6 +203,8 @@ def transcribe_gemini(wav_path, duration_s, args, out_prefix):
     _, types = G.load_genai()
 
     vocab_terms = [t.strip() for t in re.split(r"[,;\n]+", args.vocab or "") if t.strip()][:1000]
+    lang = (args.language or "").strip()
+    explicit_lang = lang if lang and lang.lower() != "auto" else None
     # Inline requests are capped near 20MB (about 10 minutes of 16kHz WAV), so
     # longer audio goes through the Files API on AI Studio and is deleted after.
     inline = wav_path.stat().st_size <= INLINE_LIMIT
@@ -210,20 +215,35 @@ def transcribe_gemini(wav_path, duration_s, args, out_prefix):
         if inline:
             return types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav")
         if client.vertexai:
-            die(f"{wav_path.name} is over the {INLINE_LIMIT // 2**20}MB inline limit and "
-                "Vertex has no Files API; use --backend aistudio or the whisper engine.")
+            # Raise a normal exception (not SystemExit) so G.attempt can fall
+            # through to AI Studio's Files API under --backend auto.
+            raise RuntimeError(
+                f"{wav_path.name} is over the {INLINE_LIMIT // 2**20}MB inline limit and "
+                "Vertex has no Files API; retry on AI Studio or use --engine whisper."
+            )
         if id(client) not in uploads:
             uploaded = client.files.upload(file=str(wav_path))
             uploads[id(client)] = (client, uploaded)
-            while uploaded.state and uploaded.state.name == "PROCESSING":
-                time.sleep(3)
-                uploaded = client.files.get(name=uploaded.name)
-                uploads[id(client)] = (client, uploaded)
-            if uploaded.state and uploaded.state.name == "FAILED":
-                die(f"Files API could not process {wav_path.name}")
-        return uploads[id(client)][1]
+        else:
+            uploaded = uploads[id(client)][1]
+        deadline = time.monotonic() + FILE_POLL_TIMEOUT
+        while uploaded.state and uploaded.state.name == "PROCESSING":
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"Files API timed out after {int(FILE_POLL_TIMEOUT)}s processing {wav_path.name}"
+                )
+            time.sleep(3)
+            uploaded = client.files.get(name=uploaded.name)
+            uploads[id(client)] = (client, uploaded)
+        if uploaded.state and uploaded.state.name != "ACTIVE":
+            raise RuntimeError(
+                f"Files API upload {uploaded.name} is in state {uploaded.state.name}"
+            )
+        return uploaded
+
     prompt = (
         "Transcribe this audio accurately with word-level timestamps in seconds. "
+        + (f"Spoken language: {explicit_lang}. " if explicit_lang else "")
         + ("Include speaker labels (Speaker 1, Speaker 2, ...) for speaker changes. "
            if args.diarize else "")
         + ("Preserve filler words (um, uh, erm, er, ah, hmm) verbatim. "
@@ -266,6 +286,7 @@ def transcribe_gemini(wav_path, duration_s, args, out_prefix):
                 cfg_kwargs["audio_transcription_config"] = atc(
                     word_level_timestamps=True,
                     speaker_diarization=bool(args.diarize),
+                    **({"language_code": explicit_lang} if explicit_lang else {}),
                     **({"custom_vocabulary": vocab_terms} if vocab_terms else {}),
                 )
             except TypeError:
@@ -290,10 +311,15 @@ def transcribe_gemini(wav_path, duration_s, args, out_prefix):
             except Exception:  # noqa: BLE001 - best effort; files expire anyway
                 pass
     words = data.get("words") or []
+    if not words:
+        die(f"{used} returned no transcript words.")
     raw_cues = words_to_cues(words, max_len=args.max_len or 42)
     cues = _clamp_cues_with_meta(raw_cues, duration_s)
-    if not cues:
-        die(f"{used} returned no transcript words.")
+    # Always write the JSON (including raw words for autocut --fillers) even if
+    # short isolated utterances fell under the 200ms subtitle cue cutoff.
+    out_prefix.with_suffix(".json").write_text(
+        json.dumps(words_to_whisper_json(words, cues), indent=2) + "\n",
+        encoding="utf-8")
     srt = out_prefix.with_suffix(".srt")
     write_srt(srt, cues)
     write_vtt(out_prefix.with_suffix(".vtt"), cues)
@@ -301,10 +327,8 @@ def transcribe_gemini(wav_path, duration_s, args, out_prefix):
         (f"[{cue['speaker']}] {cue['text']}" if cue.get("speaker") else cue["text"])
         for cue in cues
     ]
-    out_prefix.with_suffix(".txt").write_text("\n".join(txt_lines) + "\n", encoding="utf-8")
-    out_prefix.with_suffix(".json").write_text(
-        json.dumps(words_to_whisper_json(words, cues), indent=2) + "\n",
-        encoding="utf-8")
+    out_prefix.with_suffix(".txt").write_text(
+        ("\n".join(txt_lines) + "\n") if txt_lines else "", encoding="utf-8")
     print(f"  transcribed via {backend}/{used}")
     return cues
 

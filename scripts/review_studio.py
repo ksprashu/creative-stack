@@ -178,7 +178,12 @@ def is_reviewable_text(root, rel_path):
     return target
 
 
-WILDCARD_HOSTS = {"", "0.0.0.0", "::"}
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def is_loopback_host(host):
+    """True only for local loopback addresses safe for unauthenticated review."""
+    return str(host).strip().lower().strip("[]") in LOOPBACK_HOSTS
 
 
 def host_header(name, port):
@@ -189,13 +194,13 @@ def host_header(name, port):
 
 
 def browse_host(host):
-    """The address to print and open: a wildcard bind is reached on loopback."""
-    return "127.0.0.1" if host in WILDCARD_HOSTS else host
+    """The address to print and open."""
+    return host
 
 
 def allowed_host_headers(host, port, extra=()):
     names = {"localhost", "127.0.0.1", "::1"}
-    if host not in WILDCARD_HOSTS:
+    if is_loopback_host(host):
         names.add(host)
     names.update(extra)
     return {host_header(n, port) for n in names}
@@ -284,7 +289,7 @@ def make_handler(project_dir, host="127.0.0.1", port=8765, token=None, extra_hos
         def _host_ok(self):
             if self.headers.get("Host") in allowed_hosts:
                 return True
-            self.send_error(421, "Unknown Host; start the studio with --allow-host for this name")
+            self.send_error(421, "Unknown Host")
             return False
 
         def do_GET(self):
@@ -355,11 +360,18 @@ def make_handler(project_dir, host="127.0.0.1", port=8765, token=None, extra_hos
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
+            anns = payload.get("annotations", []) if isinstance(payload, dict) else None
+            edits = payload.get("script_edits", []) if isinstance(payload, dict) else None
             if (not isinstance(payload, dict)
-                    or not isinstance(payload.get("annotations", []), list)
-                    or not isinstance(payload.get("script_edits", []), list)):
-                self._send_json({"ok": False, "error": "feedback must be an object with list "
-                                 "'annotations' and 'script_edits'"}, status=400)
+                    or not isinstance(anns, list)
+                    or not isinstance(edits, list)
+                    or any(not isinstance(a, dict) for a in anns)
+                    or any(not isinstance(e, dict)
+                           or not isinstance(e.get("path"), str)
+                           or not isinstance(e.get("updated_content"), str)
+                           for e in edits)):
+                self._send_json({"ok": False, "error": "feedback must contain object annotations and "
+                                 "script_edits with string 'path' and 'updated_content'"}, status=400)
                 return
             payload.setdefault("version", 1)
             payload["project"] = root.name
@@ -382,20 +394,26 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", "-p", required=True, help="project directory to review")
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="loopback bind address (127.0.0.1, localhost, or ::1)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--open", action="store_true", help="open browser automatically")
-    ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
-                    help="extra host name the browser may use (e.g. the machine's name "
-                         "when binding 0.0.0.0); loopback names are always allowed")
     args = ap.parse_args()
+
+    if not is_loopback_host(args.host):
+        sys.exit(
+            f"❌ Review Studio is loopback-only (got --host {args.host!r}); binding to a LAN or "
+            "wildcard address would expose project media and scripts without authentication. "
+            "Use 127.0.0.1 or ::1 (and SSH port-forwarding such as "
+            f"`ssh -L {args.port}:127.0.0.1:{args.port} <host>` for remote access)."
+        )
 
     project_dir = Path(args.project).expanduser().resolve()
     if not project_dir.is_dir():
         sys.exit(f"❌ project directory not found: {project_dir}")
 
     info = discover_project(project_dir)
-    handler = make_handler(project_dir, args.host, args.port, extra_hosts=args.allow_host)
+    handler = make_handler(project_dir, args.host, args.port)
 
     class Server(socketserver.ThreadingTCPServer):
         # Threaded, so a long media stream can't block saves or other requests.
@@ -406,7 +424,7 @@ def main():
     with Server((args.host, args.port), handler) as httpd:
         url = f"http://{host_header(browse_host(args.host), args.port)}"
         print("=" * 64)
-        print(f" 🎬 CREATIVE STACK — Editorial Review Studio")
+        print(" 🎬 CREATIVE STACK — Editorial Review Studio")
         print(f"    Project : {project_dir}")
         print(f"    Assets  : {len(info['videos'])} video, {len(info['audios'])} audio, "
               f"{len(info['images'])} artwork, {len(info['texts'])} text")

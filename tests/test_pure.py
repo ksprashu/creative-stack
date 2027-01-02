@@ -1682,6 +1682,8 @@ class CreativeStackV2Test(unittest.TestCase):
             jf.write_text(json.dumps(payload), encoding="utf-8")
             timed = autocut.load_word_times(jf)
             self.assertEqual([w for _, _, w in timed], ["Hello", "world", "Next"])
+            # Explicit start=2.0 is preserved rather than inheriting 0.7 from "world".
+            self.assertAlmostEqual(timed[-1][0], 2.0)
             self.assertAlmostEqual(timed[-1][1], 2.4)
             cap_words = captions.load_words(jf)
             aligned = captions.time_words(clamped[0], cap_words)
@@ -1788,6 +1790,8 @@ class CreativeStackV2Test(unittest.TestCase):
             sc_dir = r3d_scene.scaffold_scene(Path(tmp) / "hero3d", width=1080, height=1920, frames=60)
             for fname in ("params.json", "world.py", "assets.py", "camera.py", "compositor.py", "main.py"):
                 self.assertTrue((sc_dir / fname).is_file(), f"missing {fname}")
+            self.assertIn('keyframe_insert(data_path="focus_distance"',
+                          (sc_dir / "camera.py").read_text(encoding="utf-8"))
 
     def test_manifest_hyperframes_entry_uses_unscoped_package_and_check(self):
         manifest = json.loads((ROOT / "packages/manifest.json").read_text(encoding="utf-8"))
@@ -1878,18 +1882,26 @@ class ReviewSafetyTest(unittest.TestCase):
             self.assertEqual(self._post(handler_cls, good), 200)
             self.assertTrue((Path(tmp) / "review_feedback.json").exists())
             self.assertEqual(self._post(handler_cls, good, body=b"[1, 2]"), 400)
+            # Malformed script_edits (missing updated_content) must be rejected.
+            self.assertEqual(
+                self._post(handler_cls, good, body=b'{"annotations": [], "script_edits": [{"path": "script.md"}]}'),
+                400,
+            )
             self.assertEqual(self._post(handler_cls, {**good, "Content-Length": "-5"}), 400)
             self.assertIsNone(studio.reviewable_media(Path(tmp), "review_feedback.json"))
 
-    def test_allowed_hosts_cover_wildcard_and_ipv6_binds(self):
+    def test_loopback_only_hosts_and_ipv6_headers(self):
         studio = self._load("scripts/review_studio.py", "review_studio_under_test")
-        hosts = studio.allowed_host_headers("0.0.0.0", 8765)
+        self.assertTrue(studio.is_loopback_host("127.0.0.1"))
+        self.assertTrue(studio.is_loopback_host("localhost"))
+        self.assertTrue(studio.is_loopback_host("::1"))
+        self.assertFalse(studio.is_loopback_host("0.0.0.0"))
+        self.assertFalse(studio.is_loopback_host("::"))
+        self.assertFalse(studio.is_loopback_host("192.168.1.10"))
+        hosts = studio.allowed_host_headers("127.0.0.1", 8765)
         self.assertIn("127.0.0.1:8765", hosts)
         self.assertIn("[::1]:8765", hosts)
-        self.assertNotIn("0.0.0.0:8765", hosts)
         self.assertIn("[::1]:9000", studio.allowed_host_headers("::1", 9000))
-        self.assertIn("studio.lan:8765", studio.allowed_host_headers("0.0.0.0", 8765, ["studio.lan"]))
-        self.assertEqual(studio.browse_host("0.0.0.0"), "127.0.0.1")
 
     def test_get_rejects_unknown_host(self):
         studio = self._load("scripts/review_studio.py", "review_studio_under_test")
@@ -1916,16 +1928,26 @@ class ReviewSafetyTest(unittest.TestCase):
             self.assertIsNone(studio.is_reviewable_text(root, ".env.txt"))
             self.assertIsNone(studio.is_reviewable_text(root, "../outside.md"))
 
-    def test_feedback_cli_rejects_paths_outside_the_project(self):
+    def test_feedback_cli_rejects_paths_outside_the_project_and_missing_content(self):
         sys.path.insert(0, str(ROOT / "skills/produce/scripts"))
         feedback = self._load("skills/produce/scripts/feedback.py", "feedback_under_test")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "proj"
             root.mkdir()
+            (root / "script.md").write_text("keep me\n", encoding="utf-8")
             self.assertIsNone(feedback._inside(root.resolve(), "../x.png"))
             self.assertIsNotNone(feedback._inside(root.resolve(), "frames/a.png"))
             self.assertEqual(feedback._safe_name("../../etc/evil", "note-1"), "etc-evil")
             self.assertEqual(feedback._safe_name("..", "note-1"), "note-1")
+            # Missing updated_content must never truncate an existing script.
+            applied = feedback.apply_script_edits({"script_edits": [{"path": "script.md"}]}, root)
+            self.assertEqual(applied, [])
+            self.assertEqual((root / "script.md").read_text(encoding="utf-8"), "keep me\n")
+            # Explicit empty string is allowed.
+            applied = feedback.apply_script_edits(
+                {"script_edits": [{"path": "script.md", "updated_content": ""}]}, root)
+            self.assertEqual(len(applied), 1)
+            self.assertEqual((root / "script.md").read_text(encoding="utf-8"), "")
 
     def test_extract_annotated_frames_skips_escape_and_rasterizes_svg(self):
         if importlib.util.find_spec("PIL") is None:

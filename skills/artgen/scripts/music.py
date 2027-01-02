@@ -322,10 +322,14 @@ def main():
                 data, interaction_id, used, backend = generated
                 raw = staging / "song.wav"
                 raw.write_bytes(data)
-                if args.duration and duration(raw) > args.duration + 1.0:
+                actual_dur = duration(raw)
+                if args.duration and actual_dur > args.duration + 1.0:
                     trimmed = staging / "trimmed.wav"
                     stitch([raw], args.duration, trimmed)
                     raw = trimmed
+                elif args.duration and actual_dur < args.duration - 2.0:
+                    G.warn(f"asked for {args.duration:.0f}s but {used} returned "
+                           f"{actual_dur:.1f}s — keeping what was returned")
                 encode(raw, out)
                 sidecar = G.provenance(out, args.prompt, used, backend)
                 if interaction_id:

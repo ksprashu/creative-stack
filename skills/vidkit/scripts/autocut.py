@@ -128,14 +128,30 @@ def subtract(segments, cuts, min_clip):
 
 
 def load_word_times(path):
-    """[(start, end, word)] from whisper.cpp's -ojf JSON, timed by DTW.
+    """[(start, end, word)] from Gemini word timings or whisper.cpp's -ojf DTW JSON.
 
-    whisper's own token offsets drift by a few hundred ms, which is a whole
-    "um". With --dtw each token also carries `t_dtw`, a close mark of where
-    it was spoken, in centiseconds. A word runs from the token before it to
-    its own last token; trailing punctuation doesn't extend it.
+    Gemini's transcript JSON carries explicit per-word `start` and `end`
+    seconds in `doc["words"]`, which avoids attributing a preceding pause to
+    a filler word. For whisper.cpp (`--dtw`), each token carries `t_dtw` in
+    centiseconds and runs from the token before it to its own last token.
     """
     doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    explicit = doc.get("words")
+    if isinstance(explicit, list) and explicit:
+        out = []
+        for item in explicit:
+            if not isinstance(item, dict):
+                continue
+            word = str(item.get("word") or item.get("text") or "").strip()
+            if not word or item.get("start") is None or item.get("end") is None:
+                continue
+            start = float(item["start"])
+            end = float(item["end"])
+            if end >= start:
+                out.append((start, end, word))
+        if out:
+            return out
+
     words, prev = [], 0.0
     for segment in doc.get("transcription", []):
         for token in segment.get("tokens", []):
