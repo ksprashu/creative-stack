@@ -25,17 +25,20 @@ Neither is required to be present — whichever is configured is the one that ge
 
 ## 📋 Step-by-Step Workflow
 
-1. **Images, with a review pass by default:**
+1. **Images, layers, SVGs, and upscaling with Nano Banana 3 (`gemini-nano-banana-3`):**
 
    ```bash
    python3 scripts/image.py -p "isometric diagram of a build pipeline" -o out/hero.png \
      --ar 16:9 --brand google
+   python3 scripts/image.py -p "glass status icon" -o out/icon.png --transparent
+   python3 scripts/image.py -p "split into foreground, midground, sky" -r photo.png --decompose -o out/parallax.png
+   python3 scripts/image.py -p "clean architecture flow" --svg -o out/arch.svg
+   python3 scripts/image.py -p "upscale cleanly" -r draft.png --upscale --size 4K -o out/hero-4k.png
    ```
 
-   The image is generated, then shown to a vision model with the original prompt and asked
-   whether it actually complied. A failure rewrites the prompt from the objection and tries
-   again, up to `--max-attempts` (3). `--no-verify` halves the cost and the wall time when the
-   picture is decorative and nobody will read text in it.
+   The image is generated, then shown to a vision model (`gemini-helium`) with the original prompt
+   and asked whether it actually complied. A failure rewrites the prompt from the objection and
+   tries again, up to `--max-attempts` (3). `--no-verify` halves cost and wall time when decorative.
 
 2. **Keep a series consistent by passing the first image back in:**
 
@@ -47,31 +50,33 @@ Neither is required to be present — whichever is configured is the one that ge
    `-r` is repeatable. Reference images silently drop `flash-lite` from the model chain — it is
    not tuned for multi-reference grounding and ignores references rather than refusing them.
 
-3. **B-roll and title cards:**
+3. **B-roll, keyframe morphs, and title cards:**
 
    ```bash
    python3 scripts/video.py -p "slow dolly across a developer desk at dawn" \
-     -o out/broll.mp4 --duration 6 --no-audio
-   python3 scripts/video.py -p "the logo assembles from its parts" \
-     -i out/logo.png -o out/sting.mp4 --veo
+     -o out/broll.mp4 --duration 12 --no-audio
+   python3 scripts/video.py -p "smooth morph between states" \
+     -i out/start.png --end-image out/end.png -o out/morph.mp4 --veo
    ```
 
-   Gemini Omni Flash goes first, then Veo 3.1. Omni is Google's default video model now: one
-   synchronous call of thirty seconds to two minutes, 3–10s clips, sound included. Veo is a
-   long-running job of one to four minutes, with elapsed seconds printed while it runs. Use
-   `--veo` when the still has to be the **exact** first frame. Omni treats `--image` as a
-   reference it may reinterpret. `--no-audio` when `/sound` is going to score it anyway; on
-   Omni the track is stripped afterwards, because the model always scores its clips.
+   **Gemini Omni 1.2 Flash (`gemini-omni-1.2-flash`)** goes first, then **Veo 3.1 GA**. Omni 1.2
+   generates up to 15-second clips up to 4K with native audio, keyframe interpolation, and video
+   extension in one synchronous call. Use `--veo` when the opening/closing still must be locked
+   pixel-for-pixel. `--no-audio` strips Omni's audio track when `/sound` is scoring the cut.
 
-4. **Music, when a generated MIDI bed is not enough:**
+4. **Music — full-length tracks with Lyria 4 & image-to-music with Lyria 3.5:**
 
    ```bash
    python3 scripts/music.py -p "warm lo-fi beat, mellow rhodes, soft vinyl crackle" \
      -o out/bed.wav --duration 180
+   python3 scripts/music.py -p "match this hero frame mood" --image out/hero.png -o out/mood.wav
+   python3 scripts/music.py -p "bring up percussion in the chorus" --edit-from <id> -o out/bed-v2.wav
    ```
 
-   Lyria returns a fixed clip of about 33 seconds. A longer `--duration` generates as many
-   clips as it needs and crossfades them; the prompt holds the style steady across generations.
+   `lyria-4` generates 45s–5min 48 kHz stereo tracks in a single request and supports instrumental
+   audio references (`--ref`) plus multi-turn section/stem edits (`--edit-from`). `--image`
+   auto-routes to `lyria-3.5`; clips `<=30s` route to `lyria-3-clip-preview`; `lyria-002` stays as
+   the Vertex legacy fallback.
 
 5. **Voiceover.** First ask the user whose voice it should be: a synthetic voice (Gemini
    TTS, Cloud Gemini-TTS, Chirp 3 HD or Gemini Live), their own recording, their own voice

@@ -124,7 +124,7 @@ oxipng -o 4 --strip safe out/final.png
 
 ```bash
 # syntax-highlighted code image
-silicon main.py -o out/code.png --theme "Dracula" --background "#00000000"
+freeze main.py -o out/code.png --theme dracula --background "#00000000"
 
 # scripted terminal session -> GIF, re-renderable when the CLI output changes
 cat > demo.tape <<'TAPE'

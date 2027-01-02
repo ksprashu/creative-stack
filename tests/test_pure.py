@@ -1589,5 +1589,398 @@ class StudioPresetsTest(unittest.TestCase):
         self.assertEqual(scene["sources"][1]["name"], "OBSBOT Tiny 2")
 
 
+class CreativeStackV2Test(unittest.TestCase):
+    def test_dec2026_model_chains_and_locations(self):
+        artgen_dir = str(ROOT / "skills/artgen/scripts")
+        if artgen_dir not in sys.path:
+            sys.path.insert(0, artgen_dir)
+        import genailib  # noqa: PLC0415
+        import image as art_image  # noqa: PLC0415
+        import music as art_music  # noqa: PLC0415
+        import video as art_video  # noqa: PLC0415
+        import voice as art_voice  # noqa: PLC0415
+
+        # Nano Banana 3 image chain & config
+        self.assertEqual(art_image.MODEL_SEQUENCE[0], "gemini-nano-banana-3")
+        self.assertEqual(art_image.DEFAULT_VERIFIER, "gemini-helium")
+        self.assertEqual(art_image.chain("gemini-nano-banana-3", False, nb3_only=True),
+                         ["gemini-nano-banana-3"])
+        with self.assertRaises(SystemExit):
+            art_image.chain("gemini-3-pro-image", False, nb3_only=True)
+        self.assertIsNone(art_image.validate_mode_outputs([("image/png", b"png")], svg=True))
+        self.assertIsNotNone(art_image.validate_mode_outputs(
+            [("image/svg+xml", b"<svg/>"), ("image/png", b"png")], svg=True))
+        self.assertIsNone(art_image.validate_mode_outputs([("image/png", b"only-one")], decompose=True))
+        self.assertEqual(len(art_image.validate_mode_outputs(
+            [("image/png", b"l1"), ("image/png", b"l2")], decompose=True)), 2)
+        cfg = art_image.build_image_config_kwargs("9:16", "4K", transparent=True, task="SVG_LAYERING")
+        self.assertEqual(cfg, {"aspect_ratio": "9:16", "image_size": "4K",
+                               "background": "transparent", "task": "SVG_LAYERING"})
+
+        # Omni 1.2 + Veo 3.1 GA & duration compatibility
+        self.assertEqual(art_video.OMNI_SEQUENCE[0], "gemini-omni-1.2-flash")
+        self.assertTrue(all("veo-3.0" not in m for m in art_video.VEO_SEQUENCE))
+        import types as pytypes  # noqa: PLC0415
+        v15 = pytypes.SimpleNamespace(veo=False, model=None, fast=False, duration=15)
+        chain15 = art_video.models(v15)
+        self.assertTrue(all(m.startswith("gemini-omni") for m in chain15))
+        with self.assertRaises(SystemExit):
+            art_video.models(pytypes.SimpleNamespace(veo=True, model=None, fast=False, duration=15))
+
+        # Lyria 4 / 3.5 / 3-clip routing & request validation
+        self.assertEqual(art_music.choose_model("auto", duration_s=60), "lyria-4")
+        self.assertEqual(art_music.choose_model("auto", duration_s=60, has_image=True), "lyria-3.5")
+        self.assertEqual(art_music.choose_model("auto", duration_s=15), "lyria-3-clip-preview")
+        self.assertEqual(art_music.choose_model("auto", duration_s=20, has_ref=True), "lyria-4")
+        self.assertEqual(art_music.choose_model("lyria-002", duration_s=60), "lyria-002")
+        self.assertIsNotNone(art_music.validate_request("lyria-002", backend="aistudio"))
+        self.assertIsNotNone(art_music.validate_request("lyria-002", has_ref=True))
+        self.assertIsNotNone(art_music.validate_request("lyria-3.5", has_image=True, edit_from="id-1"))
+        self.assertIsNotNone(art_music.validate_request("lyria-4", output_suffix=".ogg"))
+        self.assertIsNone(art_music.validate_request("lyria-4", duration_s=45, output_suffix=".wav"))
+
+        # Live 1 & Vertex locations
+        self.assertEqual(art_voice.LIVE_SEQUENCE[0], "gemini-live-1")
+        self.assertEqual(genailib.vertex_location("gemini-nano-banana-3"), "global")
+        self.assertEqual(genailib.vertex_location("gemini-4-carbon"), "global")
+        self.assertEqual(genailib.vertex_location("lyria-4"), "global")
+        self.assertEqual(genailib.vertex_location("lyria-002"), "us-central1")
+        self.assertEqual(genailib.vertex_location("veo-3.1-generate-001"), "us-central1")
+
+    def test_transcribe_gemini_word_grouping_and_whisper_json(self):
+        vid_dir = str(ROOT / "skills/vidkit/scripts")
+        if vid_dir not in sys.path:
+            sys.path.insert(0, vid_dir)
+        import captions  # noqa: PLC0415
+        import transcribe  # noqa: PLC0415
+
+        words = [
+            {"word": "Hello", "start": 0.0, "end": 0.3, "speaker": "Speaker 1"},
+            {"word": "world", "start": 0.35, "end": 0.7, "speaker": "Speaker 1"},
+            {"word": "Next", "start": 2.0, "end": 2.4, "speaker": "Speaker 2"},
+        ]
+        cues = transcribe.words_to_cues(words, max_len=42, max_gap=0.8)
+        self.assertEqual(len(cues), 2)
+        # Speaker stays separate metadata so spoken words align 1:1 in captions.py.
+        self.assertEqual(cues[0]["text"], "Hello world")
+        self.assertEqual(cues[0]["speaker"], "Speaker 1")
+        self.assertEqual(cues[1]["text"], "Next")
+        self.assertEqual(cues[1]["speaker"], "Speaker 2")
+
+        import vidlib  # noqa: PLC0415
+        clamped = transcribe._clamp_cues_with_meta(cues, 10.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            vidlib.write_srt(Path(tmp) / "t.srt", clamped)
+            vidlib.write_vtt(Path(tmp) / "t.vtt", clamped)
+            self.assertIn("Hello world", (Path(tmp) / "t.srt").read_text())
+            self.assertIn("Next", (Path(tmp) / "t.vtt").read_text())
+        payload = transcribe.words_to_whisper_json(words, clamped)
+        self.assertEqual(payload["transcription"][0]["speaker"], "Speaker 1")
+        # Both autocut.py --fillers and captions.py --words must align cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            jf = Path(tmp) / "t.json"
+            jf.write_text(json.dumps(payload), encoding="utf-8")
+            timed = autocut.load_word_times(jf)
+            self.assertEqual([w for _, _, w in timed], ["Hello", "world", "Next"])
+            # Explicit start=2.0 is preserved rather than inheriting 0.7 from "world".
+            self.assertAlmostEqual(timed[-1][0], 2.0)
+            self.assertAlmostEqual(timed[-1][1], 2.4)
+            cap_words = captions.load_words(jf)
+            aligned = captions.time_words(clamped[0], cap_words)
+            self.assertEqual([(round(a, 2), round(b, 2), w) for a, b, w in aligned],
+                             [(0.0, 0.3, "Hello"), (0.35, 0.7, "world")])
+        self.assertEqual(payload["engine"], "gemini-transcribe-1")
+        self.assertEqual(len(payload["transcription"][0]["tokens"]), 2)
+
+    def test_roformer_karaoke_engine_and_studio_chain(self):
+        sound_dir = str(ROOT / "skills/sound/scripts")
+        if sound_dir not in sys.path:
+            sys.path.insert(0, sound_dir)
+        import karaoke  # noqa: PLC0415
+
+        with mock.patch.object(hostenv, "audio_separator_cmd", return_value=["/bin/audio-separator"]), \
+             mock.patch.object(hostenv, "demucs_cmd", return_value=["/bin/demucs"]):
+            self.assertEqual(karaoke.resolve_engine("auto"), "roformer")
+        with mock.patch.object(hostenv, "audio_separator_cmd", return_value=None), \
+             mock.patch.object(hostenv, "demucs_cmd", return_value=["/bin/demucs"]):
+            self.assertEqual(karaoke.resolve_engine("auto"), "demucs")
+        with mock.patch.object(hostenv, "audio_separator_cmd", return_value=None), \
+             mock.patch.object(hostenv, "demucs_cmd", return_value=None):
+            self.assertEqual(karaoke.resolve_engine("auto"), "center-cut")
+
+        # Source names containing 'vocals' or 'instrumental' must not confuse stem matching.
+        stems = [
+            Path("/tmp/my_vocals_instrumental_cover_(Instrumental)_bs_roformer.wav"),
+            Path("/tmp/my_vocals_instrumental_cover_(Vocals)_bs_roformer.wav"),
+        ]
+        voc, inst = karaoke.match_roformer_stems(stems, "my_vocals_instrumental_cover")
+        self.assertEqual(voc, stems[1])
+        self.assertEqual(inst, stems[0])
+        self.assertTrue(karaoke._is_no_speech_output("", "gemini-transcribe-1 returned no transcript words."))
+        self.assertFalse(karaoke._is_no_speech_output("", "403 API key not configured"))
+
+        chain = karaoke.studio_vocal_chain(bpm=100.0, reverb_amount=0.25)
+        self.assertIn("highpass=f=95", chain)
+        self.assertIn("deesser=", chain)
+        self.assertIn("aecho=0.82:0.86:42|600:", chain)
+
+    def test_hyperframes_bridge_and_render3d_scene_scaffolder(self):
+        prod_dir = str(ROOT / "skills/produce/scripts")
+        r3d_dir = str(ROOT / "skills/render3d/scripts")
+        for d in (prod_dir, r3d_dir):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+        import hf_bridge  # noqa: PLC0415
+        import scene as r3d_scene  # noqa: PLC0415
+
+        css = hf_bridge.brand_css_text(mode="dark")
+        self.assertIn("--cs-accent:", css)
+        self.assertIn("--cs-font-display:", css)
+        html_doc = hf_bridge.build_composition_html(
+            "Launch Reel", "Procedural", 1080, 1920, 30,
+            [
+                {"id": "hook", "kind": "title", "heading": "Hi", "duration": 3.0},
+                {"id": "p1", "kind": "parallax", "layers": ["assets/l1.png", "assets/l2.png"], "duration": 4.0},
+            ],
+        )
+        self.assertIn('data-width="1080"', html_doc)
+        self.assertIn('data-height="1920"', html_doc)
+        self.assertIn("window.__timelines", html_doc)
+        self.assertIn("window.seek", html_doc)
+        self.assertIn('data-depth="0.5"', html_doc)
+
+        # Scene duration fitting & safe staging + storyboard preservation
+        fitted = hf_bridge.fit_scenes_to_duration(
+            [{"id": "a", "duration": 5.0}, {"id": "b", "duration": 5.0}], 30.0)
+        self.assertAlmostEqual(sum(s["duration"] for s in fitted), 30.0, places=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "reel"
+            (proj / "assets").mkdir(parents=True)
+            already = proj / "assets" / "hero.png"
+            already.write_bytes(b"png")
+            # Reusing an already-staged asset must not raise SameFileError or double-copy.
+            self.assertEqual(hf_bridge.stage_asset(already, proj / "assets", "01"), "assets/hero.png")
+            # Reviewed storyboard.json must be preserved on cmd_init.
+            reviewed_sb = {
+                "version": 1, "title": "Reviewed Cut", "width": 1080, "height": 1920, "fps": 30,
+                "scenes": [{"id": "s1", "kind": "title", "heading": "Custom Hook", "duration": 12.5}],
+                "audio": [],
+            }
+            (proj / "storyboard.json").write_text(json.dumps(reviewed_sb), encoding="utf-8")
+            import types as pytypes  # noqa: PLC0415
+            init_args = pytypes.SimpleNamespace(
+                output=str(proj), title="Ignored Default", subtitle="", kicker="", cta="", url="",
+                format="9:16", fps=30, duration=None, hook_duration=3.5, shot_duration=4.0,
+                storyboard=None, overwrite_storyboard=False, media=[], audio=None, music=None,
+                brand=None, mode="dark",
+            )
+            hf_bridge.cmd_init(init_args)
+            self.assertIn("Custom Hook", (proj / "index.html").read_text(encoding="utf-8"))
+            self.assertIn('data-duration="12.500"', (proj / "index.html").read_text(encoding="utf-8"))
+
+        # Render3d frame list, scaffold, and capped FFmpeg command
+        self.assertEqual(r3d_scene.parse_frame_list("90, 1, 30, 30"), [1, 30, 90])
+        ff_cmd = r3d_scene.build_render_ffmpeg_cmd(
+            "ffmpeg", "/tmp/frames", "hero", 30, 10, 49, "/tmp/hero.mp4")
+        idx = ff_cmd.index("-frames:v")
+        self.assertEqual(ff_cmd[idx + 1], "40")
+        with self.assertRaises(SystemExit):
+            r3d_scene.build_render_ffmpeg_cmd("ffmpeg", "/tmp/frames", "hero", 30, 50, 10, "/tmp/hero.mp4")
+        with tempfile.TemporaryDirectory() as tmp:
+            sc_dir = r3d_scene.scaffold_scene(Path(tmp) / "hero3d", width=1080, height=1920, frames=60)
+            for fname in ("params.json", "world.py", "assets.py", "camera.py", "compositor.py", "main.py"):
+                self.assertTrue((sc_dir / fname).is_file(), f"missing {fname}")
+            self.assertIn('keyframe_insert(data_path="focus_distance"',
+                          (sc_dir / "camera.py").read_text(encoding="utf-8"))
+
+    def test_manifest_hyperframes_entry_uses_unscoped_package_and_check(self):
+        manifest = json.loads((ROOT / "packages/manifest.json").read_text(encoding="utf-8"))
+        hf = next(
+            p for g in manifest["groups"] for p in g["packages"] if p["id"] == "hyperframes"
+        )
+        self.assertEqual(hf["fallback"]["name"], "hyperframes")
+        self.assertEqual(hf.get("check"), "hyperframes --version")
+
+    def test_review_studio_discovery_path_jail_and_feedback_parser(self):
+        scripts_dir = str(ROOT / "scripts")
+        prod_dir = str(ROOT / "skills/produce/scripts")
+        for d in (scripts_dir, prod_dir):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+        import feedback  # noqa: PLC0415
+        import review_studio  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "demo-reel"
+            (proj / "assets").mkdir(parents=True)
+            (proj / "draft.mp4").write_bytes(b"mp4")
+            (proj / "voice.wav").write_bytes(b"wav")
+            (proj / "assets/hero.png").write_bytes(b"png")
+            (proj / "script.md").write_text("Hello world\n", encoding="utf-8")
+
+            info = review_studio.discover_project(proj)
+            self.assertEqual(info["videos"], ["draft.mp4"])
+            self.assertIn("video_fps", info)
+            self.assertEqual(info["audios"], ["voice.wav"])
+            self.assertEqual(info["images"], ["assets/hero.png"])
+            self.assertEqual(info["texts"], ["script.md"])
+            self.assertIsNone(review_studio.safe_resolve(proj, "../../etc/passwd"))
+            self.assertEqual(review_studio.safe_resolve(proj, "assets/hero.png"),
+                             (proj / "assets/hero.png").resolve())
+
+            fb_path = proj / "review_feedback.json"
+            fb_path.write_text(json.dumps({
+                "version": 1,
+                "project": "demo-reel",
+                "annotations": [
+                    {"id": "note-1", "asset": "draft.mp4", "kind": "video", "at": 4.2,
+                     "box_2d": [100, 200, 300, 800], "tag": "fix-layout",
+                     "comment": "Headline clips right edge"},
+                    {"id": "note-2", "asset": "voice.wav", "kind": "audio", "start": 1.0,
+                     "end": 3.5, "tag": "re-record-me", "comment": "I will re-record the hook"},
+                ],
+                "script_edits": [],
+            }), encoding="utf-8")
+            doc = feedback.load_feedback(fb_path)
+            summary = feedback.summarize_feedback(doc)
+            self.assertIn("[fix-layout] `draft.mp4` (@4.20s, box=[100, 200, 300, 800])", summary)
+            self.assertIn("[re-record-me] `voice.wav` (1.00s–3.50s)", summary)
+
+
+class ReviewSafetyTest(unittest.TestCase):
+    """Review Studio and feedback.py must stay inside the reviewed project."""
+
+    @staticmethod
+    def _load(path, name):
+        spec = importlib.util.spec_from_file_location(name, ROOT / path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _post(self, handler_cls, headers, body=b'{"annotations": []}'):
+        handler = handler_cls.__new__(handler_cls)
+        handler.path = "/api/feedback"
+        handler.headers = {"Content-Length": str(len(body)), **headers}
+        handler.rfile = io.BytesIO(body)
+        sent = {}
+        handler._send_json = lambda payload, status=200: sent.update(status=status, payload=payload)
+        handler.send_error = lambda code, *a: sent.update(status=code)
+        handler.do_POST()
+        return sent["status"]
+
+    def test_feedback_post_requires_token_host_and_json(self):
+        studio = self._load("scripts/review_studio.py", "review_studio_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            handler_cls = studio.make_handler(tmp, "127.0.0.1", 8765, token="t0k")
+            good = {"Host": "127.0.0.1:8765", "Content-Type": "application/json",
+                    "X-Review-Token": "t0k", "Origin": "http://127.0.0.1:8765"}
+            self.assertEqual(self._post(handler_cls, {**good, "X-Review-Token": "nope"}), 403)
+            self.assertEqual(self._post(handler_cls, {**good, "Origin": "https://evil.example"}), 403)
+            self.assertEqual(self._post(handler_cls, {**good, "Content-Type": "text/plain"}), 403)
+            self.assertEqual(self._post(handler_cls, {**good, "Host": "evil.example:8765"}), 403)
+            self.assertFalse((Path(tmp) / "review_feedback.json").exists())
+            self.assertEqual(self._post(handler_cls, good), 200)
+            self.assertTrue((Path(tmp) / "review_feedback.json").exists())
+            self.assertEqual(self._post(handler_cls, good, body=b"[1, 2]"), 400)
+            # Malformed script_edits (missing updated_content) must be rejected.
+            self.assertEqual(
+                self._post(handler_cls, good, body=b'{"annotations": [], "script_edits": [{"path": "script.md"}]}'),
+                400,
+            )
+            self.assertEqual(self._post(handler_cls, {**good, "Content-Length": "-5"}), 400)
+            self.assertIsNone(studio.reviewable_media(Path(tmp), "review_feedback.json"))
+
+    def test_loopback_only_hosts_and_ipv6_headers(self):
+        studio = self._load("scripts/review_studio.py", "review_studio_under_test")
+        self.assertTrue(studio.is_loopback_host("127.0.0.1"))
+        self.assertTrue(studio.is_loopback_host("localhost"))
+        self.assertTrue(studio.is_loopback_host("::1"))
+        self.assertFalse(studio.is_loopback_host("0.0.0.0"))
+        self.assertFalse(studio.is_loopback_host("::"))
+        self.assertFalse(studio.is_loopback_host("192.168.1.10"))
+        hosts = studio.allowed_host_headers("127.0.0.1", 8765)
+        self.assertIn("127.0.0.1:8765", hosts)
+        self.assertIn("[::1]:8765", hosts)
+        self.assertIn("[::1]:9000", studio.allowed_host_headers("::1", 9000))
+
+    def test_get_rejects_unknown_host(self):
+        studio = self._load("scripts/review_studio.py", "review_studio_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            handler_cls = studio.make_handler(tmp, "127.0.0.1", 8765, token="t0k")
+            handler = handler_cls.__new__(handler_cls)
+            handler.path = "/api/project"
+            handler.headers = {"Host": "rebind.attacker.example:8765"}
+            sent = {}
+            handler.send_error = lambda code, *a: sent.update(status=code)
+            handler._send_json = lambda payload, status=200: sent.update(status=status)
+            handler.do_GET()
+            self.assertEqual(sent["status"], 421)
+
+    def test_text_endpoint_only_serves_visible_text_assets(self):
+        studio = self._load("scripts/review_studio.py", "review_studio_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "script.md").write_text("ok", encoding="utf-8")
+            (root / "secret.json").write_text("{}", encoding="utf-8")
+            (root / ".env.txt").write_text("x", encoding="utf-8")
+            self.assertIsNotNone(studio.is_reviewable_text(root, "script.md"))
+            self.assertIsNone(studio.is_reviewable_text(root, "secret.json"))
+            self.assertIsNone(studio.is_reviewable_text(root, ".env.txt"))
+            self.assertIsNone(studio.is_reviewable_text(root, "../outside.md"))
+
+    def test_feedback_cli_rejects_paths_outside_the_project_and_missing_content(self):
+        sys.path.insert(0, str(ROOT / "skills/produce/scripts"))
+        feedback = self._load("skills/produce/scripts/feedback.py", "feedback_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            root.mkdir()
+            (root / "script.md").write_text("keep me\n", encoding="utf-8")
+            self.assertIsNone(feedback._inside(root.resolve(), "../x.png"))
+            self.assertIsNotNone(feedback._inside(root.resolve(), "frames/a.png"))
+            self.assertEqual(feedback._safe_name("../../etc/evil", "note-1"), "etc-evil")
+            self.assertEqual(feedback._safe_name("..", "note-1"), "note-1")
+            # Missing updated_content must never truncate an existing script.
+            applied = feedback.apply_script_edits({"script_edits": [{"path": "script.md"}]}, root)
+            self.assertEqual(applied, [])
+            self.assertEqual((root / "script.md").read_text(encoding="utf-8"), "keep me\n")
+            # Explicit empty string is allowed.
+            applied = feedback.apply_script_edits(
+                {"script_edits": [{"path": "script.md", "updated_content": ""}]}, root)
+            self.assertEqual(len(applied), 1)
+            self.assertEqual((root / "script.md").read_text(encoding="utf-8"), "")
+
+    def test_extract_annotated_frames_skips_escape_and_rasterizes_svg(self):
+        if importlib.util.find_spec("PIL") is None:
+            self.skipTest("Pillow not installed in stdlib-only runner")
+        from PIL import Image  # noqa: PLC0415
+        sys.path.insert(0, str(ROOT / "skills/produce/scripts"))
+        feedback = self._load("skills/produce/scripts/feedback.py", "feedback_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "proj"
+            proj.mkdir()
+            (proj / "logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+            outside = Path(tmp) / "secret.png"
+            Image.new("RGB", (32, 32), (10, 20, 30)).save(outside)
+            out_dir = Path(tmp) / "crops"
+
+            def fake_raster(src, dst):
+                Image.new("RGB", (64, 64), (20, 30, 40)).save(dst)
+                return True
+
+            doc = {
+                "annotations": [
+                    {"id": "../escape", "asset": "../secret.png", "kind": "image", "box_2d": [100, 100, 500, 500]},
+                    {"id": "dup", "asset": "logo.svg", "kind": "image", "point": [500, 500]},
+                    {"id": "dup", "asset": "logo.svg", "kind": "image", "box_2d": [100, 100, 400, 400]},
+                ],
+                "script_edits": [],
+            }
+            with mock.patch.object(feedback, "_rasterize_svg", side_effect=fake_raster):
+                written = feedback.extract_annotated_frames(doc, proj, out_dir)
+            self.assertEqual(len(written), 2)
+            self.assertNotEqual(written[0].name, written[1].name)
+            self.assertTrue(all(p.parent == out_dir.resolve() for p in written))
+
+
 if __name__ == "__main__":
     unittest.main()

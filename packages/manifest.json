@@ -185,9 +185,9 @@
           "provides": [],
           "brew": null,
           "arch": null,
-          "debian": "python3-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev libfreetype-dev libharfbuzz-dev libexpat1-dev libx11-dev libgl1-mesa-dev libegl1-mesa-dev libpango1.0-dev libcairo2-dev",
+          "debian": "python3-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev libfreetype-dev libharfbuzz-dev libexpat1-dev",
           "optional": true,
-          "note": "headers the from-source fallbacks need on Debian. python3-dev because Debian ships Python.h separately, and it belongs here rather than on the `python` entry: that one resolves to `have` on any machine that can run this script, so its package list is never installed. xcb/fontconfig/freetype are the cargo builds (silicon, resvg, typst). The rest are manim on aarch64, which has no wheels for two dependencies and builds both: moderngl's glcontext compiles an x11.cpp needing X11/Xlib.h even on a headless box, and manimpango's configure ends at `RequiredDependencyException: pangocairo >= 1.30.0 is required`. Arch covers all of these through base-devel and the graphics stack."
+          "note": "headers the from-source fallbacks need on Debian. python3-dev because Debian ships Python.h separately, and it belongs here rather than on the `python` entry: that one resolves to `have` on any machine that can run this script, so its package list is never installed. xcb/fontconfig/freetype are for cargo builds (resvg, typst). Arch covers all of these through base-devel."
         },
         {
           "id": "xvfb",
@@ -226,17 +226,6 @@
           "arch": "libvips",
           "debian": "libvips-tools",
           "note": "fast large-image pipeline"
-        },
-        {
-          "id": "libheif",
-          "provides": [
-            "heif-convert"
-          ],
-          "brew": "libheif",
-          "arch": "libheif",
-          "debian": "libheif-examples",
-          "optional": true,
-          "note": "HEIC/AVIF decode (iPhone screenshots)"
         },
         {
           "id": "exiftool",
@@ -278,16 +267,6 @@
             "name": "oxipng"
           },
           "note": "lossless PNG recompression"
-        },
-        {
-          "id": "pngquant",
-          "provides": [
-            "pngquant"
-          ],
-          "brew": "pngquant",
-          "arch": "pngquant",
-          "debian": "pngquant",
-          "note": "lossy PNG quantization"
         },
         {
           "id": "webp",
@@ -354,17 +333,6 @@
             "name": "svgo"
           },
           "note": "SVG minifier"
-        },
-        {
-          "id": "fontforge",
-          "provides": [
-            "fontforge"
-          ],
-          "brew": "fontforge",
-          "arch": "fontforge",
-          "debian": "fontforge",
-          "optional": true,
-          "note": "font inspection / subsetting"
         }
       ]
     },
@@ -460,25 +428,6 @@
           "debian": "poppler-utils"
         },
         {
-          "id": "qpdf",
-          "provides": [
-            "qpdf"
-          ],
-          "brew": "qpdf",
-          "arch": "qpdf",
-          "debian": "qpdf"
-        },
-        {
-          "id": "mupdf-tools",
-          "provides": [
-            "mutool"
-          ],
-          "brew": "mupdf-tools",
-          "arch": "mupdf-tools",
-          "debian": "mupdf-tools",
-          "optional": true
-        },
-        {
           "id": "typst",
           "provides": [
             "typst"
@@ -492,35 +441,6 @@
             "name": "typst-cli"
           },
           "note": "modern LaTeX alternative, fast + scriptable"
-        },
-        {
-          "id": "tectonic",
-          "provides": [
-            "tectonic"
-          ],
-          "brew": "tectonic",
-          "arch": "tectonic",
-          "aur": "tectonic",
-          "debian": null,
-          "fallback": {
-            "kind": "cargo",
-            "name": "tectonic"
-          },
-          "optional": true,
-          "note": "self-contained LaTeX engine"
-        },
-        {
-          "id": "latex",
-          "provides": [
-            "latex"
-          ],
-          "brew": "mactex-no-gui",
-          "cask": true,
-          "arch": "texlive-basic texlive-latexextra texlive-fontsrecommended",
-          "debian": "texlive-latex-extra texlive-fonts-recommended",
-          "optional": true,
-          "heavy": true,
-          "note": "only needed for manim Tex()/MathTex(). ~2-5GB."
         }
       ]
     },
@@ -555,22 +475,6 @@
           "gui": true,
           "optional": true,
           "note": "marp --pptx-editable converts through soffice; without it PPTX export is one image per slide"
-        },
-        {
-          "id": "presenterm",
-          "provides": [
-            "presenterm"
-          ],
-          "brew": "presenterm",
-          "arch": "presenterm",
-          "aur": "presenterm",
-          "debian": null,
-          "fallback": {
-            "kind": "cargo",
-            "name": "presenterm"
-          },
-          "optional": true,
-          "note": "terminal-native presentations"
         },
         {
           "id": "chromium",
@@ -612,28 +516,6 @@
           "note": "Homebrew's ffmpeg has no libass/freetype/fontconfig, so ass, subtitles and drawtext are missing. ffmpeg-full has them and is keg-only, so it does not shadow the stock binary. Linux distro ffmpeg already includes them."
         },
         {
-          "id": "handbrake",
-          "provides": [
-            "HandBrakeCLI"
-          ],
-          "brew": "handbrake",
-          "arch": "handbrake-cli",
-          "aur": "handbrake-cli",
-          "debian": "handbrake-cli",
-          "optional": true,
-          "note": "encode ladders / device presets. Convenience over ffmpeg, never the only route \u2014 /vidkit encodes with ffmpeg. Absent on Arch Linux ARM (x86_64 extra only), which is a warning and nothing more."
-        },
-        {
-          "id": "mkvtoolnix",
-          "provides": [
-            "mkvmerge"
-          ],
-          "brew": "mkvtoolnix",
-          "arch": "mkvtoolnix-cli",
-          "debian": "mkvtoolnix",
-          "note": "chapter + track surgery without re-encode"
-        },
-        {
           "id": "yt-dlp",
           "provides": [
             "yt-dlp"
@@ -648,21 +530,6 @@
           "note": "pull reference footage"
         },
         {
-          "id": "auto-editor",
-          "provides": [
-            "auto-editor"
-          ],
-          "brew": "auto-editor",
-          "arch": null,
-          "aur": "auto-editor",
-          "debian": null,
-          "fallback": {
-            "kind": "uv",
-            "name": "auto-editor"
-          },
-          "note": "silence / jump-cut detection"
-        },
-        {
           "id": "mlt",
           "provides": [
             "melt"
@@ -672,6 +539,21 @@
           "debian": "melt",
           "optional": true,
           "note": "MLT headless multi-track video renderer; powers Kdenlive and timeline.py --render"
+        },
+        {
+          "id": "hyperframes",
+          "provides": [
+            "hyperframes"
+          ],
+          "brew": null,
+          "arch": null,
+          "debian": null,
+          "fallback": {
+            "kind": "npm",
+            "name": "hyperframes"
+          },
+          "check": "hyperframes --version",
+          "note": "Apache-2.0 HTML/CSS/GSAP/Three.js programmatic video engine (local CLI + FFmpeg, requires Node >= 22.19, no account required)"
         }
       ]
     },
@@ -704,66 +586,6 @@
           "debian": "ttyd",
           "optional": true,
           "note": "vhs needs ttyd to drive a terminal"
-        },
-        {
-          "id": "asciinema",
-          "provides": [
-            "asciinema"
-          ],
-          "brew": "asciinema",
-          "arch": "asciinema",
-          "debian": "asciinema",
-          "fallback": {
-            "kind": "uv",
-            "name": "asciinema"
-          }
-        },
-        {
-          "id": "agg",
-          "provides": [
-            "agg"
-          ],
-          "brew": "agg",
-          "arch": null,
-          "aur": "asciinema-agg",
-          "debian": null,
-          "fallback": {
-            "kind": "cargo",
-            "name": "https://github.com/asciinema/agg"
-          },
-          "optional": true,
-          "note": "asciinema cast -> GIF. Installed from the repository, not crates.io: the `agg` crate name is taken by an unrelated library, and `cargo install agg` fails with \"nothing to install ... it has no binaries\"."
-        },
-        {
-          "id": "silicon",
-          "provides": [
-            "silicon"
-          ],
-          "brew": "silicon",
-          "arch": null,
-          "aur": "silicon",
-          "debian": null,
-          "fallback": {
-            "kind": "cargo",
-            "name": "silicon"
-          },
-          "optional": true,
-          "note": "code -> PNG"
-        },
-        {
-          "id": "termshot",
-          "provides": [
-            "termshot"
-          ],
-          "brew": "termshot",
-          "arch": null,
-          "aur": "termshot",
-          "debian": null,
-          "fallback": {
-            "kind": "go",
-            "name": "github.com/homeport/termshot/cmd/termshot@latest"
-          },
-          "optional": true
         },
         {
           "id": "freeze",
@@ -873,15 +695,6 @@
           "note": "time-stretch / pitch-shift preserving formants"
         },
         {
-          "id": "lame",
-          "provides": [
-            "lame"
-          ],
-          "brew": "lame",
-          "arch": "lame",
-          "debian": "lame"
-        },
-        {
           "id": "flac",
           "provides": [
             "flac"
@@ -917,28 +730,6 @@
           "arch": "fluidsynth",
           "debian": "fluidsynth",
           "note": "MIDI -> audio via SoundFont"
-        },
-        {
-          "id": "lilypond",
-          "provides": [
-            "lilypond"
-          ],
-          "brew": "lilypond",
-          "arch": "lilypond",
-          "debian": "lilypond",
-          "optional": true,
-          "note": "score engraving"
-        },
-        {
-          "id": "csound",
-          "provides": [
-            "csound"
-          ],
-          "brew": "csound",
-          "arch": "csound",
-          "debian": "csound",
-          "optional": true,
-          "note": "programmatic synthesis"
         },
         {
           "id": "jack",
@@ -1033,27 +824,6 @@
           "arch": "tesseract tesseract-data-eng",
           "debian": "tesseract-ocr",
           "note": "OCR for screenshot text extraction"
-        }
-      ]
-    },
-    {
-      "name": "animation",
-      "packages": [
-        {
-          "id": "manim",
-          "provides": [
-            "manim"
-          ],
-          "brew": "manim",
-          "arch": null,
-          "aur": "python-manim",
-          "debian": null,
-          "fallback": {
-            "kind": "uv",
-            "name": "manim"
-          },
-          "optional": true,
-          "note": "programmatic explanatory animation"
         }
       ]
     },
@@ -1159,19 +929,6 @@
           "optional": true
         },
         {
-          "id": "audacity",
-          "mac_app": "Audacity.app",
-          "provides": [
-            "audacity"
-          ],
-          "brew": "audacity",
-          "cask": true,
-          "arch": "audacity",
-          "debian": "audacity",
-          "gui": true,
-          "optional": true
-        },
-        {
           "id": "reaper",
           "mac_app": "REAPER.app",
           "provides": [
@@ -1215,33 +972,6 @@
           "gui": true,
           "optional": true,
           "note": "Rogue Amoeba virtual CoreAudio passthrough devices on macOS (ARK.driver)"
-        },
-        {
-          "id": "supercollider",
-          "mac_app": "SuperCollider.app",
-          "provides": [
-            "sclang"
-          ],
-          "brew": "supercollider",
-          "cask": true,
-          "arch": "supercollider",
-          "debian": "supercollider",
-          "gui": true,
-          "optional": true
-        },
-        {
-          "id": "sonic-pi",
-          "mac_app": "Sonic Pi.app",
-          "provides": [
-            "sonic-pi"
-          ],
-          "brew": "sonic-pi",
-          "cask": true,
-          "arch": null,
-          "aur": "sonic-pi",
-          "debian": "sonic-pi",
-          "gui": true,
-          "optional": true
         },
         {
           "id": "kdenlive",

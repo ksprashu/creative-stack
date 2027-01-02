@@ -135,12 +135,14 @@ MAX_BYTES = 1500
 RATE = 24000
 TURN_GAP = 0.25  # Chirp and Live dialogue: silence between turns in one chunk
 
-# Live models are dialogue models. 3.1 is the March 2026 preview; the 2.5
-# native-audio preview is the fallback where 3.1 is not served yet. Both are
-# AI Studio names: Vertex serves neither and has its own `gemini-live-…`.
+# Live models are dialogue models. Gemini Live 1 (`gemini-live-1`, GA Dec 2026)
+# leads on AI Studio with 2,000+ voices across 70+ languages; `gemini-3.8-live`
+# is Vertex's GA Live model. Legacy 3.1/2.5 names remain as fallbacks until
+# 2.5's March 2027 shutdown.
 LIVE_SEQUENCE = [
+    "gemini-live-1",
+    "gemini-3.8-live",
     "gemini-3.1-flash-live-preview",
-    "gemini-2.5-flash-native-audio-preview-12-2025",
     "gemini-live-2.5-flash-native-audio",
 ]
 # Word-level similarity between the script and what the Live model says it

@@ -61,7 +61,7 @@ def info(msg):
 # The stable names skills call. The candidate paths behind each one differ per
 # platform and live in hostenv.APP_BRIDGES, which doctor.py reads too.
 BRIDGE_NAMES = ["blender", "inkscape", "gimp-console", "gimp-app", "reaper",
-                "audacity", "kdenlive", "freecadcmd"]
+                "obs", "kdenlive", "freecadcmd"]
 
 # Small, permissively licensed (MIT) General MIDI bank. ~140MB uncompressed is
 # too big to vendor, so fetch on demand and cache in-repo (gitignored).
@@ -243,12 +243,6 @@ def obs_notes():
         info("  " + hostenv.secret_set_hint("obs", "OBS_WEBSOCKET_PASSWORD")[0])
 
 
-def blender_addon_note():
-    print("\n▸ Blender MCP addon")
-    info("Installed on demand when you enable the Blender MCP server.")
-    info("  claude mcp enable blender   # then in Blender: Edit → Preferences → Add-ons")
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--check", action="store_true", help="report only, change nothing")
@@ -262,7 +256,6 @@ def main():
     fetch_soundfont(args.check)
     write_env_file(args.check)
     obs_notes()
-    blender_addon_note()
 
     print("\n" + "=" * 66)
     return 0

@@ -31,19 +31,19 @@ bash scripts/bootstrap.sh
 
 | Skill | What it does |
 | --- | --- |
+| `/produce` | End-to-end procedural video & content studio: Production Charter (autonomy vs. human script/mic hooks), Apache-2.0 HyperFrames 9:16 reels & 16:9 long-form videos, Nano Banana 3 parallax layers, Lyria 4 + procedural SFX, headless Blender Cycles, and the interactive Editorial Review Studio |
 | `/shot` | Screenshots worth publishing: device frames, gradient backdrops, numbered callouts, automatic secret redaction, code and terminal images |
-| `/vidkit` | Recording → published video: transcribe, Gemini-proposed cuts and chapters, cut silence and filler words, secret blurring, auto-zoom, karaoke captions, motion-graphics titles and lower thirds, loudness, encode ladder, NLE handoff |
+| `/vidkit` | Recording → published video: local whisper or `gemini-transcribe-1`, Gemini 4 Carbon proposed cuts and chapters, cut silence and filler words, secret blurring, auto-zoom, karaoke captions, motion-graphics overlays, loudness, encode ladder, Kdenlive/MLT NLE handoff |
 | `/deck` | Outline → brand-themed slides → HTML / PDF / editable PPTX / per-slide PNG |
 | `/vector` | SVG art, logos, architecture diagrams, icon sets |
-| `/raster` | Batch image editing, compositing, size ladders, BiRefNet background removal, select-by-description masks and redaction for images and video |
-| `/render3d` | Product shots, animated logo stings, isometric diagram renders |
+| `/raster` | Batch image editing, compositing, size ladders, BiRefNet background removal, select-by-description masks and Nano Banana 3 native binary-mask inpainting for images and video |
+| `/render3d` | Headless Blender Cycles: studio product shots, turntables, isometric renders, extruded 3D logo stings, and modular multi-file procedural 3D scenes (`scene.py`) with keyframe contact-sheet critique |
 | `/cad` | Parametric 3D parts (`build123d` + optional FreeCAD) → verified, manifold `.stl` / `.3mf` / `.step` ready for a 3D printer slicer |
-| `/sound` | Live Loopback / Audio Hijack / PipeWire capture, voice cleanup, −14 LUFS normalisation, ducking, MIDI beds, stingers, stem-separated karaoke with key shift, and native Reaper FX vocal production |
-| `/artgen` | Prompt → image / video / music / voiceover via Gemini Image, Gemini Omni, Veo, Lyria, Gemini TTS, Cloud Text-to-Speech (Gemini 3.1 TTS, Chirp 3 HD) and Gemini Live, or your own voice: recorded, replicated, or mixed in with the synthetic one |
+| `/sound` | Live Loopback / Audio Hijack / PipeWire capture, REAPER + OBS studio presets (`studio.py`), REAPER Auto-Tune (`autotune.py`), voice cleanup, −14 LUFS normalisation, ducking, procedural DSP SFX/foley (`foley.py`), MIDI beds, BS/Mel-Band RoFormer karaoke (`karaoke.py`), and headless or native REAPER vocal production |
+| `/artgen` | Prompt → image / parallax layers / SVG / video / music / voiceover via Nano Banana 3 (`gemini-nano-banana-3`), Gemini Omni 1.2 Flash, Veo 3.1, Lyria 4 / 3.5, Gemini 3.8 TTS, Chirp 3 HD, and Gemini Live 1, or your own voice recorded, replicated, or mixed in |
 | `anot8` | Screenshot callouts, spotlights and blur redaction from a JSON spec, with pixel bounds back for a visual check. Vendored from [ksprashu/anot8](https://github.com/ksprashu/anot8) at a pinned commit; `/shot` uses it |
 
-Underneath: 100 packages across 15 groups, headless bridges to Blender, FreeCAD, Inkscape, GIMP,
-Kdenlive, Reaper and Audacity, and three opt-in MCP servers.
+Underneath: 83 pruned packages across 14 groups (including Apache-2.0 HyperFrames, OBS Studio, REAPER, Kdenlive/MLT, Blender, FreeCAD, Inkscape, and GIMP), headless app bridges, the Editorial Review Studio (`scripts/review_studio.py`), and the first-party `anot8` MCP server.
 
 📖 **See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for the complete reference, per-skill CLI flags, intermediate file contracts, and multi-skill production recipes.**
 
@@ -214,13 +214,13 @@ for generation, free software everywhere else.
     or `@latest`. These servers execute code with your filesystem access — a published advisory
     documents command injection in a popular ImageMagick MCP server. All are registered at
     project scope and stay **pending** until approved; enable one per session with
-    `claude mcp enable blender`.
+    `claude mcp enable anot8`.
 *   **`/shot` redacts before it publishes.** Screenshots of a terminal or a cloud console are the
     most common way a token gets into a blog post. `scan.py` finds keys, labelled values,
     emails and project ids by OCR and writes the blurs; `scan.py --check` gates the final image.
     `/vidkit vidscan.py` does the same for recordings, blurring each hit for as long as it shows.
 
-*   **Privacy: what leaves the machine.** Editing, OCR, transcription, background removal,
+*   **Privacy: what leaves the machine.** Editing, OCR, transcription (by default), background removal,
     captions and rendering run locally. A few commands send data to Google's Gemini / Vertex AI
     APIs, and they do so only when you run them, using your own credentials and project:
 
@@ -233,6 +233,7 @@ for generation, free software everywhere else.
     | `/raster segment.py --inpaint gemini` | the image with the region painted magenta, so the model never sees what was there (the default `--inpaint local` sends nothing) |
     | `/shot scan.py --ai` | the screenshot, unredacted (it goes through `segment.py`) |
     | `/vidkit analyze.py` | a 640 px proxy of the recording, deleted from the Files API afterwards |
+    | `/vidkit transcribe.py --engine gemini` | the audio track as 16 kHz WAV; over ~18 MB it goes through the Files API and is deleted afterwards (the default `--engine whisper` sends nothing) |
 
     Don't send a screenshot that shows a live secret to a model. Revoke the secret, or use local
     `scan.py` (without `--ai`) and blur it first.

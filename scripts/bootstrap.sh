@@ -222,10 +222,13 @@ ensure_debian() {
     python3 python3-venv python3-pip software-properties-common
   ok "apt base packages"
 
-  # Ubuntu LTS ships an ancient node; marp-cli and mermaid-cli need 18+.
-  if ! command -v node >/dev/null 2>&1 || \
-     [ "$(node -v | sed 's/v\([0-9]*\).*/\1/')" -lt 18 ]; then
-    warn "node missing or too old — installing NodeSource 22.x"
+  # Ubuntu LTS ships an ancient node; HyperFrames requires Node >= 22.19.
+  node_ok() {
+    command -v node >/dev/null 2>&1 || return 1
+    node -v 2>/dev/null | awk 'NR==1{sub(/^v/,"",$1); split($1,v,"."); ok=(v[1]>22 || (v[1]==22 && v[2]>=19))} END{exit !ok}'
+  }
+  if ! node_ok; then
+    warn "node missing or below 22.19 — installing NodeSource 22.x"
     curl -fsSL https://deb.nodesource.com/setup_22.x | $SUDO -E bash -
     $SUDO apt-get install -y nodejs
   fi
@@ -359,5 +362,5 @@ echo " Next:"
 echo "   1. source $REPO_ROOT/creative-stack.env    # add this to $RC_FILE"
 echo "   2. Fill in brand/tokens.json with real values"
 echo "   3. End-to-end smoke test:   make demo"
-echo "   4. Enable a GUI MCP server: claude mcp enable blender"
+echo "   4. Enable the anot8 MCP server: claude mcp enable anot8"
 echo "========================================================================"

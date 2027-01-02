@@ -56,9 +56,12 @@ GREEN, YELLOW, RED, DIM, RESET = (
 # entries above the bare "gemini".
 _LOCATIONS = [
     ("veo", "us-central1"),
-    ("lyria", "us-central1"),
+    ("lyria-002", "us-central1"),
+    ("lyria", "global"),
     ("gemini-3.1-flash-tts", "us-central1"),
-    ("gemini-live", "us-central1"),
+    ("gemini-3.8-live", "us-central1"),
+    ("gemini-live-2.5", "us-central1"),
+    ("gemini-live", "global"),
     ("gemini", "global"),
 ]
 DEFAULT_LOCATION = "global"

@@ -48,16 +48,12 @@ brew "fontconfig"
 brew "imagemagick"
 # fast large-image pipeline
 brew "vips"
-# HEIC/AVIF decode (iPhone screenshots)
-brew "libheif"
 # metadata read/strip before publishing
 brew "exiftool"
 # high-quality GIF encoder
 brew "gifski"
 # lossless PNG recompression
 brew "oxipng"
-# lossy PNG quantization
-brew "pngquant"
 # Arch splits the cwebp/dwebp binaries out of the library into libwebp-utils
 brew "webp"
 
@@ -70,8 +66,6 @@ brew "resvg"
 brew "potrace"
 # SVG minifier
 brew "svgo"
-# font inspection / subsetting
-brew "fontforge"
 
 # --------------------------------- diagrams ---------------------------------
 brew "graphviz"
@@ -92,20 +86,12 @@ brew "plantuml"
 brew "pandoc"
 brew "ghostscript"
 brew "poppler"
-brew "qpdf"
-brew "mupdf-tools"
 # modern LaTeX alternative, fast + scriptable
 brew "typst"
-# self-contained LaTeX engine
-brew "tectonic"
-# only needed for manim Tex()/MathTex(). ~2-5GB.
-cask "mactex-no-gui"
 
 # ---------------------------------- slides ----------------------------------
 # markdown -> deck (PPTX/PDF/HTML)
 brew "marp-cli"
-# terminal-native presentations
-brew "presenterm"
 # marp --pptx-editable converts through soffice; without it PPTX export is
 # one image per slide
 cask "libreoffice"
@@ -116,16 +102,8 @@ brew "ffmpeg"
 # drawtext are missing. ffmpeg-full has them and is keg-only, so it does not
 # shadow the stock binary. Linux distro ffmpeg already includes them.
 brew "ffmpeg-full"
-# encode ladders / device presets. Convenience over ffmpeg, never the only
-# route — /vidkit encodes with ffmpeg. Absent on Arch Linux ARM (x86_64
-# extra only), which is a warning and nothing more.
-brew "handbrake"
-# chapter + track surgery without re-encode
-brew "mkvtoolnix"
 # pull reference footage
 brew "yt-dlp"
-# silence / jump-cut detection
-brew "auto-editor"
 # MLT headless multi-track video renderer; powers Kdenlive and timeline.py
 # --render
 brew "mlt"
@@ -135,14 +113,6 @@ brew "mlt"
 brew "vhs"
 # vhs needs ttyd to drive a terminal
 brew "ttyd"
-brew "asciinema"
-# asciinema cast -> GIF. Installed from the repository, not crates.io: the
-# `agg` crate name is taken by an unrelated library, and `cargo install agg`
-# fails with "nothing to install ... it has no binaries".
-brew "agg"
-# code -> PNG
-brew "silicon"
-brew "termshot"
 # code/terminal -> SVG or PNG
 brew "charmbracelet/tap/freeze"
 # on-screen keystrokes for tutorials
@@ -152,17 +122,12 @@ cask "keycastr"
 brew "sox"
 # time-stretch / pitch-shift preserving formants
 brew "rubberband"
-brew "lame"
 brew "flac"
 brew "libsndfile"
 # needed to build python-rtmidi / sounddevice
 brew "portaudio"
 # MIDI -> audio via SoundFont
 brew "fluid-synth"
-# score engraving
-brew "lilypond"
-# programmatic synthesis
-brew "csound"
 # CLI to list and switch CoreAudio / Loopback / BlackHole input & output
 # devices on macOS
 brew "switchaudio-osx"
@@ -174,10 +139,6 @@ cask "blackhole-2ch"
 brew "whisper.cpp"
 # OCR for screenshot text extraction
 brew "tesseract"
-
-# -------------------------------- animation ---------------------------------
-# programmatic explanatory animation
-brew "manim"
 
 # ---------------------------------- utils -----------------------------------
 brew "jq"
@@ -195,7 +156,6 @@ cask "blender"
 cask "inkscape"
 cask "gimp"
 cask "obs"
-cask "audacity"
 # DAW with ReaScript — most agent-scriptable
 cask "reaper"
 # Rogue Amoeba node-graph audio recorder with JavaScript & Shortcuts
@@ -203,8 +163,6 @@ cask "reaper"
 cask "audio-hijack"
 # Rogue Amoeba virtual CoreAudio passthrough devices on macOS (ARK.driver)
 cask "loopback"
-cask "supercollider"
-cask "sonic-pi"
 # FOSS multi-track NLE over MLT; opens timeline.py .mlt timelines natively
 cask "kdenlive"
 # FOSS parametric B-rep CAD; headless freecadcmd converts .fcstd and

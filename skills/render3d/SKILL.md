@@ -74,6 +74,19 @@ and a metre-scale game asset land identically. Colours come from `brand/tokens.j
 6. **Turn the samples up for the final.** `--samples 32` previews in seconds, 96 is the default,
    256 is what you publish. `--engine eevee` is faster still but see the constraints.
 
+7. **Build 100%-code modular procedural 3D scenes (`scene.py`, no MCP required):**
+
+   ```bash
+   python3 scripts/scene.py scaffold -o out/hero3d --width 1080 --height 1920 --frames 90
+   python3 scripts/scene.py preview -s out/hero3d --frames 1,30,60,90 --samples 16 --scale 0.35 \
+     --contact-sheet out/hero3d/preview.png
+   python3 scripts/scene.py render -s out/hero3d -o out/hero3d/hero.mp4 --samples 128 --gpu
+   ```
+
+   Edit `world.py`, `assets.py`, `camera.py`, `compositor.py`, and `params.json` independently,
+   inspect the denoised keyframe contact sheet visually, and iterate until framing and lighting
+   are locked before kicking off the full Cycles GPU render.
+
 ---
 
 ## 💡 Concrete Example

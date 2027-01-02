@@ -206,17 +206,69 @@ def vocal_reverb_chain(reverb_amount=0.22):
     )
 
 
+ROFORMER_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+
+
+def studio_vocal_chain(bpm=120.0, reverb_amount=0.22):
+    """Pure FFmpeg studio vocal chain (HPF, mud cut, presence, air, dual comp, de-ess, tempo echo)."""
+    amt = max(0.0, min(0.6, float(reverb_amount)))
+    quarter_ms = int(round(max(120.0, min(900.0, 60000.0 / max(40.0, float(bpm or 120.0))))))
+    chain = [
+        "highpass=f=95",
+        "equalizer=f=180:width_type=q:w=1.2:g=1.2",
+        "equalizer=f=330:width_type=q:w=1.6:g=-3.8",
+        "equalizer=f=3400:width_type=q:w=1.2:g=3.6",
+        "treble=g=2.5:f=10500",
+        "acompressor=threshold=-16dB:ratio=4:attack=8:release=110:makeup=1.5",
+        "acompressor=threshold=-22dB:ratio=2.2:attack=20:release=220:makeup=1.5",
+        "deesser=i=0.35:m=0.5:f=0.5:s=o",
+    ]
+    if amt > 0.0:
+        decay2 = round(amt * 0.62, 3)
+        chain.append(f"aecho=0.82:0.86:42|{quarter_ms}:{amt:.3f}|{decay2:.3f}")
+    return ",".join(chain)
+
+
 def resolve_engine(requested):
-    """Pick the stem-separation engine (`demucs`, `center-cut`, or `none`)."""
+    """Pick the stem-separation engine (`roformer`, `demucs`, `center-cut`, or `none`)."""
     if requested in ("center-cut", "none"):
         return requested
+    roformer_bin = hostenv.audio_separator_cmd()
     demucs_bin = hostenv.demucs_cmd()
+    if requested == "roformer":
+        if not roformer_bin:
+            S.die("audio-separator is not installed. Run: "
+                  "uv pip install --python .venv/bin/python -r requirements-ml.txt "
+                  "or pass --engine center-cut")
+        return "roformer"
     if requested == "demucs":
         if not demucs_bin:
             S.die("Demucs is not installed. Run: uv pip install --python .venv/bin/python demucs "
                   "or pass --engine center-cut")
         return "demucs"
+    if roformer_bin:
+        return "roformer"
     return "demucs" if demucs_bin else "center-cut"
+
+
+def match_roformer_stems(wav_paths, src_stem):
+    """Match `(vocals_path, instrumental_path)` using only the suffix generated after `src_stem`.
+
+    Searching the entire filename breaks when the source track itself contains
+    the words `vocals` or `instrumental` (e.g. `my_vocals_cover.mp3`).
+    """
+    voc = None
+    inst = None
+    prefix = str(src_stem)
+    for w in sorted(Path(p) for p in wav_paths):
+        name = w.name
+        suffix = name[len(prefix):] if prefix and name.startswith(prefix) else name
+        low = suffix.lower()
+        if "(vocals)" in low or "_vocals_" in low or low.endswith("_vocals.wav"):
+            voc = voc or w
+        elif "(instrumental)" in low or "_instrumental_" in low or low.endswith("_instrumental.wav"):
+            inst = inst or w
+    return voc, inst
 
 
 def separate_stems(src, inst_dst, voc_dst, engine):
@@ -226,6 +278,27 @@ def separate_stems(src, inst_dst, voc_dst, engine):
                   "-c:a", "pcm_s24le", str(inst_dst)])
         S.ffmpeg(["-i", str(src), "-map", "a:0", "-af", center_cut_vocal_filter(),
                   "-ar", str(S.RATE), "-ac", "1", "-c:a", "pcm_s24le", str(voc_dst)])
+        return
+
+    if engine == "roformer":
+        sep_cmd = hostenv.audio_separator_cmd()
+        with tempfile.TemporaryDirectory(prefix="cs-roformer-") as tmp:
+            print(f"🎛️  separating vocals & instrumental with BS-RoFormer ({ROFORMER_MODEL}) …")
+            S.run([
+                *sep_cmd, str(src),
+                "--model_filename", ROFORMER_MODEL,
+                "--output_dir", tmp,
+                "--output_format", "WAV",
+            ])
+            wavs = sorted(Path(tmp).glob("*.wav"))
+            voc, inst = match_roformer_stems(wavs, Path(src).stem)
+            if not inst or not voc:
+                S.die(f"audio-separator did not produce Vocals/Instrumental WAVs in {tmp} "
+                      f"(found: {[w.name for w in wavs]})")
+            S.ffmpeg(["-i", str(inst), "-ar", str(S.RATE), "-ac", "2",
+                      "-c:a", "pcm_s24le", str(inst_dst)])
+            S.ffmpeg(["-i", str(voc), "-ar", str(S.RATE), "-ac", "1",
+                      "-c:a", "pcm_s24le", str(voc_dst)])
         return
 
     if engine == "demucs":
@@ -284,7 +357,18 @@ def shift_key_and_tempo(wav_in, wav_out, semitones=0.0, tempo=1.0):
           "Install it via: python3 scripts/packages.py --install")
 
 
-def ensure_karaoke_subtitles(vocals_wav, srt_path, words_path, ass_path, brand=None, accent=None):
+def _is_no_speech_output(stdout, stderr):
+    combined = f"{stdout or ''}\n{stderr or ''}".lower()
+    return any(tok in combined for tok in (
+        "returned no transcript words",
+        "no speech",
+        "0 cues",
+        "produced no subtitle cues",
+    ))
+
+
+def ensure_karaoke_subtitles(vocals_wav, srt_path, words_path, ass_path,
+                             brand=None, accent=None, transcribe_engine="whisper"):
     """Transcribe `vocals_wav` (if needed) and build the `\\kf` karaoke `.ass` file."""
     vidkit_dir = hostenv.REPO_ROOT / "skills/vidkit/scripts"
     transcribe_py = vidkit_dir / "transcribe.py"
@@ -292,15 +376,16 @@ def ensure_karaoke_subtitles(vocals_wav, srt_path, words_path, ass_path, brand=N
 
     if not srt_path.exists():
         prefix = srt_path.with_suffix("")
-        print(f"📝 transcribing vocal stem for word timings → {srt_path.name} …")
+        print(f"📝 transcribing vocal stem ({transcribe_engine}) → {srt_path.name} …")
         proc = subprocess.run(
             [sys.executable, str(transcribe_py), "-i", str(vocals_wav),
-             "-o", str(prefix)],
+             "-o", str(prefix), "--engine", transcribe_engine],
             capture_output=True, text=True,
         )
         if proc.returncode != 0 or not srt_path.exists():
-            # Fallback when a short instrumental/test clip has no spoken words:
-            # emit a single instrumental cue so the pipeline remains deterministic.
+            if transcribe_engine == "gemini" and not _is_no_speech_output(proc.stdout, proc.stderr):
+                detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+                S.die(f"Gemini transcription failed (use --transcribe-engine whisper for local):\n{detail}")
             info = S.probe(vocals_wav)
             dur = max(1.0, info["duration"])
             srt_path.write_text(
@@ -321,10 +406,13 @@ def ensure_karaoke_subtitles(vocals_wav, srt_path, words_path, ass_path, brand=N
 
 
 def mix_karaoke_audio(inst_wav, voc_wav, sing_wav, out_wav, guide_db, sing_reverb,
-                      target_i, target_tp):
+                      target_i, target_tp, produce_headless=False, bpm=120.0):
     """Combine instrumental, optional guide vocal, and optional singer take."""
     inputs = ["-i", str(inst_wav)]
-    filters = [f"[0:a]aformat=sample_rates={S.RATE}:channel_layouts=stereo[inst]"]
+    inst_filter = f"aformat=sample_rates={S.RATE}:channel_layouts=stereo"
+    if produce_headless and sing_wav:
+        inst_filter += ",equalizer=f=3200:width_type=q:w=1.4:g=-2.2,equalizer=f=200:width_type=q:w=1.2:g=-1.0"
+    filters = [f"[0:a]{inst_filter}[inst]"]
     streams = ["[inst]"]
     idx = 1
 
@@ -339,7 +427,8 @@ def mix_karaoke_audio(inst_wav, voc_wav, sing_wav, out_wav, guide_db, sing_rever
 
     if sing_wav and Path(sing_wav).exists():
         inputs += ["-i", str(sing_wav)]
-        filters_v = vocal_reverb_chain(sing_reverb)
+        filters_v = (studio_vocal_chain(bpm, sing_reverb) if produce_headless
+                     else vocal_reverb_chain(sing_reverb))
         filters.append(
             f"[{idx}:a]{filters_v},"
             f"aformat=sample_rates={S.RATE}:channel_layouts=stereo[sing]"
@@ -439,6 +528,8 @@ def build_karaoke_plan(args, stem_base, dst):
         "guide_db": None if args.guide_db == "off" else float(args.guide_db),
         "sing": str(args.sing) if args.sing else None,
         "sing_reverb": float(args.reverb),
+        "produce_headless": bool(getattr(args, "produce_headless", False)),
+        "transcribe_engine": getattr(args, "transcribe_engine", "whisper"),
         "brand": args.brand,
         "accent": args.accent,
         "reaper": bool(args.reaper or dst.suffix.lower() == ".rpp"),
@@ -471,6 +562,10 @@ def apply_plan_overrides(plan, args, argv, dst):
         plan["guide_db"] = None if args.guide_db == "off" else float(args.guide_db)
     if "--reverb" in argv or any(a.startswith("--reverb=") for a in argv):
         plan["sing_reverb"] = float(args.reverb)
+    if getattr(args, "produce_headless", False):
+        plan["produce_headless"] = True
+    if "--transcribe-engine" in argv or any(a.startswith("--transcribe-engine=") for a in argv):
+        plan["transcribe_engine"] = args.transcribe_engine
     if args.reaper or dst.suffix.lower() == ".rpp":
         plan["reaper"] = True
     if args.arm_mic:
@@ -505,12 +600,15 @@ def main():
     ap.add_argument("--output", "-o", required=True,
                     help="output .mp4 karaoke video, .rpp Reaper session, or .wav/.mp3/.flac mix")
     ap.add_argument("--engine", default="auto",
-                    choices=["auto", "demucs", "center-cut", "none"],
-                    help="vocal separation engine (default: auto)")
+                    choices=["auto", "roformer", "demucs", "center-cut", "none"],
+                    help="vocal separation engine (default: auto -> roformer -> demucs -> center-cut)")
+    ap.add_argument("--transcribe-engine", default="whisper",
+                    choices=["whisper", "gemini"],
+                    help="lyric timing engine: local whisper (default) or gemini-transcribe-1")
     ap.add_argument("--instrumental", help="use an existing instrumental WAV/MP3")
     ap.add_argument("--vocals", help="use an existing isolated vocal WAV/MP3")
-    ap.add_argument("--srt", help="existing .srt lyric file (skips whisper transcription)")
-    ap.add_argument("--words", help="existing whisper -ojf word-timing JSON")
+    ap.add_argument("--srt", help="existing .srt lyric file (skips transcription)")
+    ap.add_argument("--words", help="existing word-timing JSON")
     ap.add_argument("--ocr-lyrics", action="store_true",
                     help="extract timestamped lyric cues from on-screen karaoke video via OCR")
     ap.add_argument("--semitones", type=float, default=0.0,
@@ -524,6 +622,8 @@ def main():
     ap.add_argument("--sing", help="recorded singer vocal file to clean, reverb, and mix in")
     ap.add_argument("--reverb", type=float, default=0.22,
                     help="vocal plate reverb amount 0.0-0.6 for --sing (default 0.22)")
+    ap.add_argument("--produce-headless", action="store_true",
+                    help="apply full studio vocal EQ/dual-comp/de-ess/tempo-echo & backing pocket without launching Reaper")
     ap.add_argument("--reaper", action="store_true",
                     help="also emit a multi-track Reaper .rpp session alongside the output")
     ap.add_argument("--arm-mic", action="store_true",
@@ -612,6 +712,7 @@ def main():
             ensure_karaoke_subtitles(
                 voc_wav, srt_path, words_path, ass_path,
                 brand=plan.get("brand"), accent=plan.get("accent"),
+                transcribe_engine=plan.get("transcribe_engine", "whisper"),
             )
             S.report(ass_path, "karaoke ASS subtitles")
 
@@ -621,6 +722,8 @@ def main():
             inst_wav, voc_wav if voc_wav.exists() else None, plan.get("sing"), mix_wav,
             plan.get("guide_db"), plan.get("sing_reverb", 0.22),
             target_i, target_tp,
+            produce_headless=plan.get("produce_headless", False),
+            bpm=plan.get("bpm", 120.0),
         )
         S.report(mix_wav, "mastered karaoke audio")
         S.report_loudness(mix_wav, target_i, target_tp)
